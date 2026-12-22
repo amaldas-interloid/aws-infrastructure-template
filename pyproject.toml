@@ -1,0 +1,74 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aws-infrastructure-template"
+version = "0.1.0"
+description = "Standalone, reusable AWS infrastructure generator with strict config validation and provider isolation."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.7,<3.0",
+    "PyYAML>=6.0,<7.0",
+]
+
+[project.optional-dependencies]
+cdk = [
+    "aws-cdk-lib>=2.150.0,<3.0.0",
+    "constructs>=10.3.0,<11.0.0",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-PyYAML>=6.0",
+]
+
+[project.scripts]
+aws-infra-template = "aws_infrastructure_template.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aws_infrastructure_template"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra -q"
+markers = [
+    "synthesis: AWS CDK offline synthesis tests (require [cdk] extra)",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests", "app.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = []
+
+[tool.ruff.lint.isort]
+known-first-party = ["aws_infrastructure_template", "tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"app.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unused_configs = true
+mypy_path = "src"
+packages = ["aws_infrastructure_template"]
+
+[[tool.mypy.overrides]]
+module = ["aws_cdk.*", "constructs.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+    "aws_infrastructure_template.providers.cdk.constructs.*",
+    "aws_infrastructure_template.providers.cdk.stacks.*",
+]
+disallow_subclassing_any = false

@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# AWS CDK
+cdk.out/
+cdk.context.json
+.cdk.staging/
+
+# Terraform (reserved for future provider)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars.local
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store

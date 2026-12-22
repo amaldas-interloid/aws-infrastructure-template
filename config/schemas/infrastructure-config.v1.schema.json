@@ -1,0 +1,245 @@
+{
+  "$defs": {
+    "AwsTargetConfig": {
+      "additionalProperties": false,
+      "description": "Target AWS account and region metadata (no live AWS access performed).",
+      "properties": {
+        "account_id": {
+          "description": "12-digit AWS account ID (dummy IDs permitted for local synthesis).",
+          "title": "Account Id",
+          "type": "string"
+        },
+        "region": {
+          "description": "Target AWS region name (for example, us-east-1).",
+          "title": "Region",
+          "type": "string"
+        }
+      },
+      "required": [
+        "account_id",
+        "region"
+      ],
+      "title": "AwsTargetConfig",
+      "type": "object"
+    },
+    "BackendConfig": {
+      "additionalProperties": false,
+      "description": "Configurable backend service intent.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "health_check_path": {
+          "default": "/health",
+          "pattern": "^/[^\\s]*$",
+          "title": "Health Check Path",
+          "type": "string"
+        },
+        "https_only": {
+          "default": true,
+          "title": "Https Only",
+          "type": "boolean"
+        },
+        "max_capacity": {
+          "default": 2,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Capacity",
+          "type": "integer"
+        },
+        "min_capacity": {
+          "default": 1,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Min Capacity",
+          "type": "integer"
+        },
+        "port": {
+          "default": 8000,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "runtime": {
+          "default": "fastapi",
+          "enum": [
+            "fastapi",
+            "python",
+            "container"
+          ],
+          "title": "Runtime",
+          "type": "string"
+        }
+      },
+      "title": "BackendConfig",
+      "type": "object"
+    },
+    "DatabaseConfig": {
+      "additionalProperties": false,
+      "description": "Configurable database layer intent.",
+      "properties": {
+        "backup_retention_days": {
+          "default": 1,
+          "maximum": 35,
+          "minimum": 0,
+          "title": "Backup Retention Days",
+          "type": "integer"
+        },
+        "deletion_protection": {
+          "default": false,
+          "title": "Deletion Protection",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "encryption_at_rest": {
+          "default": true,
+          "title": "Encryption At Rest",
+          "type": "boolean"
+        },
+        "engine": {
+          "default": "postgres",
+          "enum": [
+            "postgres",
+            "mysql",
+            "dynamodb"
+          ],
+          "title": "Engine",
+          "type": "string"
+        },
+        "engine_version": {
+          "default": "16",
+          "maxLength": 20,
+          "minLength": 1,
+          "title": "Engine Version",
+          "type": "string"
+        },
+        "multi_az": {
+          "default": false,
+          "title": "Multi Az",
+          "type": "boolean"
+        },
+        "publicly_accessible": {
+          "default": false,
+          "title": "Publicly Accessible",
+          "type": "boolean"
+        }
+      },
+      "title": "DatabaseConfig",
+      "type": "object"
+    },
+    "FrontendConfig": {
+      "additionalProperties": false,
+      "description": "Configurable frontend hosting intent.",
+      "properties": {
+        "custom_domain": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Custom Domain"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "framework": {
+          "default": "static",
+          "enum": [
+            "react",
+            "nextjs",
+            "static",
+            "vue"
+          ],
+          "title": "Framework",
+          "type": "string"
+        },
+        "https_only": {
+          "default": true,
+          "title": "Https Only",
+          "type": "boolean"
+        },
+        "spa_routing": {
+          "default": true,
+          "title": "Spa Routing",
+          "type": "boolean"
+        }
+      },
+      "title": "FrontendConfig",
+      "type": "object"
+    }
+  },
+  "$id": "https://example.invalid/aws-infrastructure-template/infrastructure-config.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Top-level validated configuration contract for all IaC providers.",
+  "properties": {
+    "aws": {
+      "$ref": "#/$defs/AwsTargetConfig"
+    },
+    "backend": {
+      "$ref": "#/$defs/BackendConfig"
+    },
+    "database": {
+      "$ref": "#/$defs/DatabaseConfig"
+    },
+    "environment": {
+      "enum": [
+        "development",
+        "staging",
+        "production"
+      ],
+      "title": "Environment",
+      "type": "string"
+    },
+    "frontend": {
+      "$ref": "#/$defs/FrontendConfig"
+    },
+    "iac_provider": {
+      "default": "cdk",
+      "enum": [
+        "cdk",
+        "terraform"
+      ],
+      "title": "Iac Provider",
+      "type": "string"
+    },
+    "project": {
+      "description": "Lowercase kebab-case project identifier (3-32 characters).",
+      "title": "Project",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "tags": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Tags",
+      "type": "object"
+    }
+  },
+  "required": [
+    "project",
+    "environment",
+    "aws"
+  ],
+  "title": "InfrastructureConfig",
+  "type": "object"
+}

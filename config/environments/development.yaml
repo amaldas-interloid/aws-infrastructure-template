@@ -1,0 +1,39 @@
+schema_version: "1.0"
+project: sample-app
+environment: development
+iac_provider: cdk
+
+aws:
+  # Dummy account ID strictly for offline validation and CDK synthesis tests.
+  account_id: "111111111111"
+  region: us-east-1
+
+frontend:
+  enabled: true
+  framework: react
+  https_only: true
+  custom_domain: null
+  spa_routing: true
+
+backend:
+  enabled: true
+  runtime: fastapi
+  port: 8000
+  health_check_path: /health
+  https_only: true
+  min_capacity: 1
+  max_capacity: 2
+
+database:
+  enabled: true
+  engine: postgres
+  engine_version: "16"
+  backup_retention_days: 1
+  deletion_protection: false
+  encryption_at_rest: true
+  multi_az: false
+  publicly_accessible: false
+
+tags:
+  Owner: platform-team
+  CostCenter: dev-sandbox
