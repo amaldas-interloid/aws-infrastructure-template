@@ -1,5 +1,3 @@
-"""Stable CLI interface for developers and CI/CD workflows (zero AWS API calls)."""
-
 from __future__ import annotations
 
 import argparse
@@ -18,7 +16,8 @@ from aws_infrastructure_template.config import (
 from aws_infrastructure_template.contracts import CONTRACT_VERSION, build_manifest
 
 
-def print_json(data: dict[str, Any], *, file: TextIO | None = None) -> None:
+def print_json(
+    data: dict[str, Any], *, file: TextIO | None = None) -> None:
     if file is None:
         file = sys.stdout
     print(json.dumps(data, indent=2, sort_keys=True), file=file)
@@ -27,63 +26,27 @@ def print_json(data: dict[str, Any], *, file: TextIO | None = None) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aws-infra-template",
-        description="Validate and inspect aws-infrastructure-template configurations offline.",
+        description="Validate and inspect infrastructure configurations.",
     )
+
     parser.add_argument(
         "--version",
         action="version",
         version=f"%(prog)s contract {CONTRACT_VERSION}",
     )
+
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    validate_cmd = subparsers.add_parser(
-        "validate",
-        help="Strictly validate a YAML or JSON configuration file.",
-    )
-    validate_cmd.add_argument("config", help="Path to the environment configuration file.")
+    validate_parser = subparsers.add_parser("validate")
+    validate_parser.add_argument("config", help="Configuration file path.")
 
-    describe_cmd = subparsers.add_parser(
-        "describe",
-        help="Emit the versioned DeploymentManifest JSON for a configuration file.",
-    )
-    describe_cmd.add_argument("config", help="Path to the environment configuration file.")
+    describe_parser = subparsers.add_parser("describe")
+    describe_parser.add_argument("config", help="Configuration file path.")
 
-    schema_cmd = subparsers.add_parser(
-        "export-schema",
-        help="Print or write the canonical JSON Schema for configuration files.",
-    )
-    schema_cmd.add_argument(
-        "--output",
-        help="Optional output path to write the JSON Schema file.",
-    )
+    schema_parser = subparsers.add_parser("export-schema")
+    schema_parser.add_argument("--output", help="Optional JSON Schema output path.")
 
     return parser
-
-
-def run_validate(config_path: str) -> None:
-    config = load_config(config_path)
-    payload = {
-        "valid": True,
-        "contract_version": CONTRACT_VERSION,
-        "project": config.project,
-        "environment": config.environment,
-        "iac_provider": config.iac_provider,
-    }
-    print_json(payload)
-
-
-def run_describe(config_path: str) -> None:
-    config = load_config(config_path)
-    manifest = build_manifest(config)
-    print_json(manifest.model_dump(mode="json"))
-
-
-def run_export_schema(output_path: str | None) -> None:
-    if output_path:
-        written = write_json_schema(output_path)
-        print_json({"written": str(written)})
-    else:
-        print_json(export_json_schema())
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -92,33 +55,54 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.command == "validate":
-            run_validate(args.config)
-            return 0
+            config = load_config(args.config)
+
+            print_json({
+                "valid": True,
+                "contract_version": CONTRACT_VERSION,
+                "project": config.project,
+                "environment": config.environment,
+                "iac_provider": config.iac_provider,
+            })
+
         elif args.command == "describe":
-            run_describe(args.config)
-            return 0
+            config = load_config(args.config)
+            manifest = build_manifest(config)
+
+            print_json(manifest.model_dump(mode="json"))
+
         elif args.command == "export-schema":
-            run_export_schema(args.output)
-            return 0
+            if args.output:
+                output_path = write_json_schema(args.output)
+                print_json({"written": str(output_path)})
+            else:
+                print_json(export_json_schema())
+
         else:
             return 2
 
+        return 0
+
     except ConfigValidationError as exc:
-        error_payload = {
-            "valid": False,
-            "error": str(exc),
-            "details": exc.details,
-        }
-        print_json(error_payload, file=sys.stderr)
+        print_json(
+            {
+                "valid": False,
+                "error": str(exc),
+                "details": exc.details,
+            },
+            file=sys.stderr,
+        )
         return 1
 
     except ConfigLoadError as exc:
-        error_payload = {
-            "valid": False,
-            "error": str(exc),
-            "details": [],
-        }
-        print_json(error_payload, file=sys.stderr)
+        print_json(
+            {
+                "valid": False,
+                "error": str(exc),
+                "details": [],
+            },
+            file=sys.stderr,
+        )
         return 1
 
 

@@ -19,17 +19,9 @@ def build_app(
     app: cdk.App | None = None,
     outdir: str | None = None,
 ) -> cdk.App:
-    """Build a CDK App containing stacks for all enabled components.
-
-    Raises ValueError if config.iac_provider is not 'cdk'.
-    No AWS API calls or billable AWS resources are created.
-    """
     validate_cdk_config(config)
 
-    if app is None:
-        cdk_app = cdk.App(outdir=outdir)
-    else:
-        cdk_app = app
+    cdk_app = cdk.App(outdir=outdir) if app is None else app
 
     if config.frontend.enabled:
         FrontendStack(cdk_app, config=config)

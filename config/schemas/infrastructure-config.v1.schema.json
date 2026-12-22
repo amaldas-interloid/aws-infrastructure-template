@@ -24,7 +24,6 @@
     },
     "BackendConfig": {
       "additionalProperties": false,
-      "description": "Configurable backend service intent.",
       "properties": {
         "enabled": {
           "default": true,
@@ -79,7 +78,6 @@
     },
     "DatabaseConfig": {
       "additionalProperties": false,
-      "description": "Configurable database layer intent.",
       "properties": {
         "backup_retention_days": {
           "default": 1,
@@ -134,9 +132,69 @@
       "title": "DatabaseConfig",
       "type": "object"
     },
+    "DeploymentConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "ecs": {
+          "$ref": "#/$defs/EcsConfig"
+        },
+        "provider": {
+          "default": "ecs",
+          "enum": [
+            "ecs",
+            "ec2"
+          ],
+          "title": "Provider",
+          "type": "string"
+        }
+      },
+      "title": "DeploymentConfig",
+      "type": "object"
+    },
+    "EcrConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "image_tag_mutability": {
+          "default": "IMMUTABLE",
+          "enum": [
+            "IMMUTABLE",
+            "MUTABLE"
+          ],
+          "title": "Image Tag Mutability",
+          "type": "string"
+        },
+        "scan_on_push": {
+          "default": true,
+          "title": "Scan On Push",
+          "type": "boolean"
+        }
+      },
+      "title": "EcrConfig",
+      "type": "object"
+    },
+    "EcsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enable_load_balancer": {
+          "default": true,
+          "title": "Enable Load Balancer",
+          "type": "boolean"
+        },
+        "launch_type": {
+          "default": "FARGATE",
+          "enum": [
+            "FARGATE",
+            "EC2"
+          ],
+          "title": "Launch Type",
+          "type": "string"
+        }
+      },
+      "title": "EcsConfig",
+      "type": "object"
+    },
     "FrontendConfig": {
       "additionalProperties": false,
-      "description": "Configurable frontend hosting intent.",
       "properties": {
         "custom_domain": {
           "anyOf": [
@@ -179,6 +237,25 @@
       },
       "title": "FrontendConfig",
       "type": "object"
+    },
+    "RegistryConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "ecr": {
+          "$ref": "#/$defs/EcrConfig"
+        },
+        "provider": {
+          "default": "ecr",
+          "enum": [
+            "ecr",
+            "dockerhub"
+          ],
+          "title": "Provider",
+          "type": "string"
+        }
+      },
+      "title": "RegistryConfig",
+      "type": "object"
     }
   },
   "$id": "https://example.invalid/aws-infrastructure-template/infrastructure-config.v1.schema.json",
@@ -194,6 +271,9 @@
     },
     "database": {
       "$ref": "#/$defs/DatabaseConfig"
+    },
+    "deployment": {
+      "$ref": "#/$defs/DeploymentConfig"
     },
     "environment": {
       "enum": [
@@ -220,6 +300,9 @@
       "description": "Lowercase kebab-case project identifier (3-32 characters).",
       "title": "Project",
       "type": "string"
+    },
+    "registry": {
+      "$ref": "#/$defs/RegistryConfig"
     },
     "schema_version": {
       "const": "1.0",

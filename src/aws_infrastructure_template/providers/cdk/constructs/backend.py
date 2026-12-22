@@ -1,5 +1,3 @@
-"""Reusable backend service construct boundary (zero AWS resources in scaffold phase)."""
-
 from __future__ import annotations
 
 from constructs import Construct
@@ -8,10 +6,6 @@ from aws_infrastructure_template.config.schema import BackendConfig, Environment
 
 
 class BackendConstruct(Construct):
-    """Config-driven backend service scaffold.
-
-    No billable AWS resources (such as VPC, ECS, ALB, or Lambda) are synthesized in this phase.
-    """
 
     def __init__(
         self,

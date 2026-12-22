@@ -50,9 +50,6 @@ class BaseInfraStack(cdk.Stack):
         self.config = config
         self.component = component
 
-        for key, value in tags.items():
-            cdk.Tags.of(self).add(key, value)
-
         self.template_options.metadata = {
             "aws-infrastructure-template": {
                 "contract_version": CONTRACT_VERSION,

@@ -10,7 +10,6 @@ from aws_infrastructure_template.providers.cdk.stacks.base import BaseInfraStack
 
 
 class FrontendStack(BaseInfraStack):
-    """Stack wrapping FrontendConstruct (zero AWS resources in scaffold phase)."""
 
     def __init__(self, scope: Construct, *, config: InfrastructureConfig) -> None:
         super().__init__(scope, config=config, component="frontend")

@@ -14,6 +14,7 @@ from aws_infrastructure_template.providers.cdk.stacks import (
     DatabaseStack,
     FrontendStack,
 )
+from tests.conftest import make_config_dict
 
 pytestmark = pytest.mark.synthesis
 
@@ -39,8 +40,13 @@ def test_each_stack_synthesizes_independently_with_zero_resources(
     assert stack.region == "us-east-1"
     assert stack.termination_protection is False
 
-    template_json = Template.from_stack(stack).to_json()
-    assert template_json.get("Resources", {}) == {}
+    template = Template.from_stack(stack)
+    template_json = template.to_json()
+    if stack_cls is BackendStack:
+        template.resource_count_is("AWS::ECR::Repository", 1)
+        assert len(template_json.get("Resources", {})) == 1
+    else:
+        assert template_json.get("Resources", {}) == {}
     metadata = template_json["Metadata"]["aws-infrastructure-template"]
     assert metadata["component"] == component
     assert metadata["contract_version"] == CONTRACT_VERSION
@@ -62,3 +68,35 @@ def test_production_stack_enables_termination_protection_and_tags(
 
     template_json = Template.from_stack(stack).to_json()
     assert template_json.get("Resources", {}) == {}
+
+
+def test_backend_stack_with_ecr_registry() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(overrides={"registry": {"provider": "ecr"}})
+    )
+    app = cdk.App()
+    stack = BackendStack(app, config=config)
+
+    assert stack.ecr is not None
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+    template.has_resource_properties(
+        "AWS::ECR::Repository",
+        {
+            "ImageScanningConfiguration": {"ScanOnPush": True},
+            "ImageTagMutability": "IMMUTABLE",
+        },
+    )
+
+
+def test_backend_stack_with_dockerhub_registry() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(overrides={"registry": {"provider": "dockerhub"}})
+    )
+    app = cdk.App()
+    stack = BackendStack(app, config=config)
+
+    assert stack.ecr is None
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 0)
+    assert template.to_json().get("Resources", {}) == {}

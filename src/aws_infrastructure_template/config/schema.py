@@ -1,8 +1,3 @@
-"""Strict, provider-agnostic configuration models for infrastructure generation.
-
-This module intentionally has zero dependencies on AWS CDK or Terraform.
-"""
-
 from __future__ import annotations
 
 import re
@@ -12,6 +7,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 EnvironmentName = Literal["development", "staging", "production"]
 IacProviderName = Literal["cdk", "terraform"]
+DeploymentProviderName = Literal["ecs", "ec2"]
+EcsLaunchType = Literal["FARGATE", "EC2"]
+RegistryProviderName = Literal["ecr", "dockerhub"]
+EcrImageTagMutability = Literal["IMMUTABLE", "MUTABLE"]
 FrontendFramework = Literal["react", "nextjs", "static", "vue"]
 BackendRuntime = Literal["fastapi", "python", "container"]
 DatabaseEngine = Literal["postgres", "mysql", "dynamodb"]
@@ -38,7 +37,7 @@ class _StrictModel(BaseModel):
 
 
 class AwsTargetConfig(_StrictModel):
-
+    """Target AWS account and region metadata (no live AWS access performed)."""
     account_id: str = Field(
         description="12-digit AWS account ID (dummy IDs permitted for local synthesis).",
     )
@@ -62,7 +61,6 @@ class AwsTargetConfig(_StrictModel):
 
 
 class FrontendConfig(_StrictModel):
-    """Configurable frontend hosting intent."""
 
     enabled: bool = True
     framework: FrontendFramework = "static"
@@ -82,7 +80,6 @@ class FrontendConfig(_StrictModel):
 
 
 class BackendConfig(_StrictModel):
-    """Configurable backend service intent."""
 
     enabled: bool = True
     runtime: BackendRuntime = "fastapi"
@@ -97,10 +94,9 @@ class BackendConfig(_StrictModel):
         if self.max_capacity < self.min_capacity:
             raise ValueError("backend.max_capacity must be greater than or equal to min_capacity.")
         return self
-4
+
 
 class DatabaseConfig(_StrictModel):
-    """Configurable database layer intent."""
 
     enabled: bool = True
     engine: DatabaseEngine = "postgres"
@@ -110,6 +106,30 @@ class DatabaseConfig(_StrictModel):
     encryption_at_rest: bool = True
     multi_az: bool = False
     publicly_accessible: bool = False
+
+
+class EcsConfig(_StrictModel):
+
+    launch_type: EcsLaunchType = "FARGATE"
+    enable_load_balancer: bool = True
+
+
+class DeploymentConfig(_StrictModel):
+
+    provider: DeploymentProviderName = "ecs"
+    ecs: EcsConfig = Field(default_factory=EcsConfig)
+
+
+class EcrConfig(_StrictModel):
+
+    scan_on_push: bool = True
+    image_tag_mutability: EcrImageTagMutability = "IMMUTABLE"
+
+
+class RegistryConfig(_StrictModel):
+
+    provider: RegistryProviderName = "ecr"
+    ecr: EcrConfig = Field(default_factory=EcrConfig)
 
 
 class InfrastructureConfig(_StrictModel):
@@ -125,6 +145,8 @@ class InfrastructureConfig(_StrictModel):
     frontend: FrontendConfig = Field(default_factory=FrontendConfig)
     backend: BackendConfig = Field(default_factory=BackendConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    deployment: DeploymentConfig = Field(default_factory=DeploymentConfig)
+    registry: RegistryConfig = Field(default_factory=RegistryConfig)
     tags: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("project")

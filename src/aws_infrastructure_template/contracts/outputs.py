@@ -70,10 +70,7 @@ def build_manifest(config: InfrastructureConfig) -> DeploymentManifest:
     for component in ALL_COMPONENTS:
         is_enabled = enabled_map[component]
 
-        if is_enabled:
-            planned_outputs = _PLANNED_OUTPUT_KEYS[component]
-        else:
-            planned_outputs = ()
+        planned_outputs = _PLANNED_OUTPUT_KEYS[component] if is_enabled else ()
 
         descriptor = StackDescriptor(
             component=component,

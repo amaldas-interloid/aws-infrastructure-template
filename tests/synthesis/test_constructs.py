@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import aws_cdk as cdk
 import pytest
-from aws_cdk.assertions import Template
+from aws_cdk.assertions import Match, Template
 
-from aws_infrastructure_template.config import InfrastructureConfig
+from aws_infrastructure_template.config import EcrConfig, InfrastructureConfig
 from aws_infrastructure_template.providers.cdk.constructs import (
     BackendConstruct,
     DatabaseConstruct,
+    EcrRepositoryConstruct,
     FrontendConstruct,
 )
 
@@ -68,3 +69,54 @@ def test_database_construct_creates_no_aws_resources(prod_config: Infrastructure
     assert metadata and metadata[0]["resources_created"] == 0
     assert metadata[0]["multi_az"] is True
     _assert_zero_resources(stack)
+
+
+def test_ecr_repository_construct_defaults() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcrConstructDefaultsStack")
+    EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+    template.has_resource_properties(
+        "AWS::ECR::Repository",
+        {
+            "ImageScanningConfiguration": {"ScanOnPush": True},
+            "ImageTagMutability": "IMMUTABLE",
+            "RepositoryName": Match.absent(),
+        },
+    )
+
+
+def test_ecr_repository_construct_scan_on_push_disabled() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcrConstructScanDisabledStack")
+    EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig(scan_on_push=False))
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+    template.has_resource_properties(
+        "AWS::ECR::Repository",
+        {
+            "ImageScanningConfiguration": {"ScanOnPush": False},
+            "ImageTagMutability": "IMMUTABLE",
+            "RepositoryName": Match.absent(),
+        },
+    )
+
+
+def test_ecr_repository_construct_mutable_tags() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcrConstructMutableTagsStack")
+    EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig(image_tag_mutability="MUTABLE"))
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+    template.has_resource_properties(
+        "AWS::ECR::Repository",
+        {
+            "ImageScanningConfiguration": {"ScanOnPush": True},
+            "ImageTagMutability": "MUTABLE",
+            "RepositoryName": Match.absent(),
+        },
+    )

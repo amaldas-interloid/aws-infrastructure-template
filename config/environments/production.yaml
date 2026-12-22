@@ -34,6 +34,18 @@ database:
   multi_az: true
   publicly_accessible: false
 
+deployment:
+  provider: ecs
+  ecs:
+    launch_type: FARGATE
+    enable_load_balancer: true
+
+registry:
+  provider: ecr
+  ecr:
+    scan_on_push: true
+    image_tag_mutability: IMMUTABLE
+
 tags:
   Owner: platform-team
   CostCenter: production

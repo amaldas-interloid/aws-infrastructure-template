@@ -20,6 +20,9 @@ def test_repository_environment_configs_load_cleanly(env_name: str) -> None:
     config = load_config(ENVIRONMENTS_DIR / f"{env_name}.yaml")
     assert config.environment == env_name
     assert config.iac_provider == "cdk"
+    assert config.deployment.provider == "ecs"
+    assert config.deployment.ecs.launch_type == "FARGATE"
+    assert config.deployment.ecs.enable_load_balancer is True
 
 
 def test_json_configuration_loads_cleanly(tmp_path: Path) -> None:

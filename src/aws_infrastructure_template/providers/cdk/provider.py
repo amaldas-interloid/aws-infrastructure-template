@@ -1,5 +1,3 @@
-"""CDK provider adapter implementing the shared InfraProvider protocol."""
-
 from __future__ import annotations
 
 from aws_infrastructure_template.config.schema import InfrastructureConfig
@@ -7,7 +5,6 @@ from aws_infrastructure_template.contracts.outputs import DeploymentManifest, bu
 
 
 def validate_cdk_config(config: InfrastructureConfig) -> None:
-    """Ensure the configuration targets the CDK provider."""
     if config.iac_provider != "cdk":
         raise ValueError(
             f"CdkProvider cannot handle iac_provider={config.iac_provider!r}; expected 'cdk'."
