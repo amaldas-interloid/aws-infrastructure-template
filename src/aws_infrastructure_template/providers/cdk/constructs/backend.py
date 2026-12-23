@@ -6,7 +6,6 @@ from aws_infrastructure_template.config.schema import BackendConfig, Environment
 
 
 class BackendConstruct(Construct):
-
     def __init__(
         self,
         scope: Construct,

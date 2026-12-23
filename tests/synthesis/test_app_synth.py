@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,91 @@ from aws_infrastructure_template.providers.cdk import CdkProvider, build_app
 from tests.conftest import ENVIRONMENTS_DIR, make_config_dict
 
 pytestmark = pytest.mark.synthesis
+
+
+def _assert_ecs_vpc_layout(template: Template) -> None:
+    template.resource_count_is("AWS::EC2::VPC", 1)
+    template.resource_count_is("AWS::EC2::Subnet", 4)
+    template.resource_count_is("AWS::EC2::InternetGateway", 1)
+    template.resource_count_is("AWS::EC2::VPCGatewayAttachment", 1)
+    template.resource_count_is("AWS::EC2::NatGateway", 1)
+
+    resources = template.to_json().get("Resources", {})
+    igw_ids = [
+        logical_id
+        for logical_id, res in resources.items()
+        if res["Type"] == "AWS::EC2::InternetGateway"
+    ]
+    nat_ids = [
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::EC2::NatGateway"
+    ]
+    assert len(igw_ids) == 1
+    assert len(nat_ids) == 1
+    igw_ref = {"Ref": igw_ids[0]}
+    nat_ref = {"Ref": nat_ids[0]}
+
+    subnets = {
+        logical_id: res
+        for logical_id, res in resources.items()
+        if res["Type"] == "AWS::EC2::Subnet"
+    }
+    public_subnets = {
+        logical_id: res
+        for logical_id, res in subnets.items()
+        if res["Properties"].get("MapPublicIpOnLaunch") is True
+    }
+    private_subnets = {
+        logical_id: res
+        for logical_id, res in subnets.items()
+        if res["Properties"].get("MapPublicIpOnLaunch") is False
+    }
+    assert len(public_subnets) == 2
+    assert len(private_subnets) == 2
+
+    public_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in public_subnets.values()
+    }
+    private_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in private_subnets.values()
+    }
+    assert len(public_azs) == 2
+    assert len(private_azs) == 2
+    assert public_azs == private_azs
+
+    subnet_to_route_table = {
+        res["Properties"]["SubnetId"]["Ref"]: res["Properties"]["RouteTableId"]["Ref"]
+        for res in resources.values()
+        if res["Type"] == "AWS::EC2::SubnetRouteTableAssociation"
+    }
+    routes_by_rt: dict[str, list[dict[str, object]]] = {}
+    for res in resources.values():
+        if res["Type"] == "AWS::EC2::Route":
+            rt_id = res["Properties"]["RouteTableId"]["Ref"]
+            routes_by_rt.setdefault(rt_id, []).append(res["Properties"])
+
+    for subnet_id in public_subnets:
+        rt_id = subnet_to_route_table[subnet_id]
+        default_routes = [
+            route
+            for route in routes_by_rt.get(rt_id, [])
+            if route.get("DestinationCidrBlock") == "0.0.0.0/0"
+        ]
+        assert len(default_routes) == 1
+        assert default_routes[0].get("GatewayId") == igw_ref
+        assert "NatGatewayId" not in default_routes[0]
+
+    for subnet_id in private_subnets:
+        rt_id = subnet_to_route_table[subnet_id]
+        default_routes = [
+            route
+            for route in routes_by_rt.get(rt_id, [])
+            if route.get("DestinationCidrBlock") == "0.0.0.0/0"
+        ]
+        assert len(default_routes) == 1
+        assert default_routes[0].get("NatGatewayId") == nat_ref
+        assert "GatewayId" not in default_routes[0]
 
 
 @pytest.mark.parametrize(
@@ -49,7 +135,8 @@ def test_environment_assembly_synthesizes_zero_aws_resources(
         template = Template.from_json(artifact.template)
         if artifact.id == f"sample-app-{env_name}-backend":
             template.resource_count_is("AWS::ECR::Repository", 1)
-            assert len(artifact.template.get("Resources", {})) == 1
+            template.resource_count_is("AWS::ECS::Cluster", 1)
+            _assert_ecs_vpc_layout(template)
             template.has_resource_properties(
                 "AWS::ECR::Repository",
                 {
@@ -78,7 +165,8 @@ def test_only_enabled_components_produce_stacks(tmp_path: Path) -> None:
     assert [stack.id for stack in assembly.stacks] == ["sample-app-development-backend"]
     backend_template = Template.from_json(assembly.stacks[0].template)
     backend_template.resource_count_is("AWS::ECR::Repository", 1)
-    assert len(assembly.stacks[0].template.get("Resources", {})) == 1
+    backend_template.resource_count_is("AWS::ECS::Cluster", 1)
+    _assert_ecs_vpc_layout(backend_template)
     backend_template.has_resource_properties(
         "AWS::ECR::Repository",
         {
@@ -106,6 +194,49 @@ def test_full_app_synthesis_with_dockerhub_creates_no_ecr_repository(tmp_path: P
 
     for artifact in assembly.stacks:
         template = Template.from_json(artifact.template)
+        template.resource_count_is("AWS::ECR::Repository", 0)
+        if artifact.id == "sample-app-development-backend":
+            template.resource_count_is("AWS::ECS::Cluster", 1)
+            _assert_ecs_vpc_layout(template)
+        else:
+            template.resource_count_is("AWS::ECS::Cluster", 0)
+            template.resource_count_is("AWS::EC2::VPC", 0)
+            assert artifact.template.get("Resources", {}) == {}, (
+                f"Stack {artifact.id} unexpectedly generated AWS resources: "
+                f"{artifact.template.get('Resources')}"
+            )
+
+
+def test_full_app_synthesis_with_ec2_and_dockerhub_creates_no_aws_resources(
+    tmp_path: Path,
+) -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "deployment": {"provider": "ec2"},
+                "registry": {"provider": "dockerhub"},
+            }
+        )
+    )
+    app = build_app(config, outdir=str(tmp_path / "cdk-out-ec2-dockerhub"))
+    assembly = app.synth()
+
+    expected_stacks = sorted(
+        [
+            "sample-app-development-frontend",
+            "sample-app-development-backend",
+            "sample-app-development-database",
+        ]
+    )
+    assert sorted(stack.id for stack in assembly.stacks) == expected_stacks
+
+    for artifact in assembly.stacks:
+        template = Template.from_json(artifact.template)
+        template.resource_count_is("AWS::EC2::VPC", 0)
+        template.resource_count_is("AWS::EC2::Subnet", 0)
+        template.resource_count_is("AWS::EC2::InternetGateway", 0)
+        template.resource_count_is("AWS::EC2::NatGateway", 0)
+        template.resource_count_is("AWS::ECS::Cluster", 0)
         template.resource_count_is("AWS::ECR::Repository", 0)
         assert artifact.template.get("Resources", {}) == {}, (
             f"Stack {artifact.id} unexpectedly generated AWS resources: "

@@ -14,8 +14,7 @@ def export_json_schema() -> dict[str, Any]:
     schema = InfrastructureConfig.model_json_schema()
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["$id"] = (
-        "https://example.invalid/aws-infrastructure-template/"
-        "infrastructure-config.v1.schema.json"
+        "https://example.invalid/aws-infrastructure-template/infrastructure-config.v1.schema.json"
     )
     return schema
 

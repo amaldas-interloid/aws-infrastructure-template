@@ -14,7 +14,6 @@ _TAG_MUTABILITY_MAP: dict[EcrImageTagMutability, ecr.TagMutability] = {
 
 
 class EcrRepositoryConstruct(Construct):
-
     def __init__(
         self,
         scope: Construct,

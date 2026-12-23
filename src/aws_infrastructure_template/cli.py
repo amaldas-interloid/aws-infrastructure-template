@@ -16,8 +16,7 @@ from aws_infrastructure_template.config import (
 from aws_infrastructure_template.contracts import CONTRACT_VERSION, build_manifest
 
 
-def print_json(
-    data: dict[str, Any], *, file: TextIO | None = None) -> None:
+def print_json(data: dict[str, Any], *, file: TextIO | None = None) -> None:
     if file is None:
         file = sys.stdout
     print(json.dumps(data, indent=2, sort_keys=True), file=file)
@@ -57,13 +56,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "validate":
             config = load_config(args.config)
 
-            print_json({
-                "valid": True,
-                "contract_version": CONTRACT_VERSION,
-                "project": config.project,
-                "environment": config.environment,
-                "iac_provider": config.iac_provider,
-            })
+            print_json(
+                {
+                    "valid": True,
+                    "contract_version": CONTRACT_VERSION,
+                    "project": config.project,
+                    "environment": config.environment,
+                    "iac_provider": config.iac_provider,
+                }
+            )
 
         elif args.command == "describe":
             config = load_config(args.config)

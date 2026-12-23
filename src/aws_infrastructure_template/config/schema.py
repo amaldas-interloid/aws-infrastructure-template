@@ -18,9 +18,7 @@ DatabaseEngine = Literal["postgres", "mysql", "dynamodb"]
 _ACCOUNT_ID_RE = re.compile(r"^\d{12}$")
 _AWS_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+$")
 _PROJECT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}[a-z0-9]$")
-_DOMAIN_RE = re.compile(
-    r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$"
-)
+_DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 _TAG_KEY_RE = re.compile(r"^[A-Za-z0-9 _.:/=+\-@]{1,128}$")
 _RESERVED_TAG_KEYS = frozenset(
     {"ManagedBy", "Project", "Environment", "IacProvider", "ContractVersion"}
@@ -38,6 +36,7 @@ class _StrictModel(BaseModel):
 
 class AwsTargetConfig(_StrictModel):
     """Target AWS account and region metadata (no live AWS access performed)."""
+
     account_id: str = Field(
         description="12-digit AWS account ID (dummy IDs permitted for local synthesis).",
     )
@@ -61,7 +60,6 @@ class AwsTargetConfig(_StrictModel):
 
 
 class FrontendConfig(_StrictModel):
-
     enabled: bool = True
     framework: FrontendFramework = "static"
     https_only: bool = True
@@ -80,7 +78,6 @@ class FrontendConfig(_StrictModel):
 
 
 class BackendConfig(_StrictModel):
-
     enabled: bool = True
     runtime: BackendRuntime = "fastapi"
     port: int = Field(default=8000, ge=1, le=65535)
@@ -97,7 +94,6 @@ class BackendConfig(_StrictModel):
 
 
 class DatabaseConfig(_StrictModel):
-
     enabled: bool = True
     engine: DatabaseEngine = "postgres"
     engine_version: str = Field(default="16", min_length=1, max_length=20)
@@ -109,25 +105,21 @@ class DatabaseConfig(_StrictModel):
 
 
 class EcsConfig(_StrictModel):
-
     launch_type: EcsLaunchType = "FARGATE"
     enable_load_balancer: bool = True
 
 
 class DeploymentConfig(_StrictModel):
-
     provider: DeploymentProviderName = "ecs"
     ecs: EcsConfig = Field(default_factory=EcsConfig)
 
 
 class EcrConfig(_StrictModel):
-
     scan_on_push: bool = True
     image_tag_mutability: EcrImageTagMutability = "IMMUTABLE"
 
 
 class RegistryConfig(_StrictModel):
-
     provider: RegistryProviderName = "ecr"
     ecr: EcrConfig = Field(default_factory=EcrConfig)
 
