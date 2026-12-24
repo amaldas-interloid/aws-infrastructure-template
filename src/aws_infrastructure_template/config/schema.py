@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -82,6 +82,14 @@ class BackendConfig(_StrictModel):
     runtime: BackendRuntime = "fastapi"
     port: int = Field(default=8000, ge=1, le=65535)
     health_check_path: str = Field(default="/health", pattern=r"^/[^\s]*$")
+    health_check_command: list[Annotated[str, Field(min_length=1)]] | None = Field(
+        default=None,
+        min_length=1,
+    )
+    health_check_interval: int = Field(default=30, ge=5, le=300)
+    health_check_timeout: int = Field(default=5, ge=2, le=60)
+    health_check_retries: int = Field(default=3, ge=1, le=10)
+    health_check_start_period: int = Field(default=30, ge=0, le=300)
     https_only: bool = True
     min_capacity: int = Field(default=1, ge=1, le=100)
     max_capacity: int = Field(default=2, ge=1, le=100)
@@ -107,6 +115,18 @@ class DatabaseConfig(_StrictModel):
 class EcsConfig(_StrictModel):
     launch_type: EcsLaunchType = "FARGATE"
     enable_load_balancer: bool = True
+    container_port: int = Field(default=8000, ge=1, le=65535)
+    deployment_circuit_breaker_enabled: bool = True
+    deployment_circuit_breaker_rollback: bool = True
+
+    @model_validator(mode="after")
+    def _validate_deployment_circuit_breaker(self) -> EcsConfig:
+        if not self.deployment_circuit_breaker_enabled and self.deployment_circuit_breaker_rollback:
+            raise ValueError(
+                "deployment.ecs.deployment_circuit_breaker_rollback cannot be true "
+                "when deployment_circuit_breaker_enabled is false."
+            )
+        return self
 
 
 class DeploymentConfig(_StrictModel):

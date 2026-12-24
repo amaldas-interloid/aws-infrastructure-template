@@ -30,11 +30,56 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "health_check_command": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Health Check Command"
+        },
+        "health_check_interval": {
+          "default": 30,
+          "maximum": 300,
+          "minimum": 5,
+          "title": "Health Check Interval",
+          "type": "integer"
+        },
         "health_check_path": {
           "default": "/health",
           "pattern": "^/[^\\s]*$",
           "title": "Health Check Path",
           "type": "string"
+        },
+        "health_check_retries": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Health Check Retries",
+          "type": "integer"
+        },
+        "health_check_start_period": {
+          "default": 30,
+          "maximum": 300,
+          "minimum": 0,
+          "title": "Health Check Start Period",
+          "type": "integer"
+        },
+        "health_check_timeout": {
+          "default": 5,
+          "maximum": 60,
+          "minimum": 2,
+          "title": "Health Check Timeout",
+          "type": "integer"
         },
         "https_only": {
           "default": true,
@@ -175,6 +220,23 @@
     "EcsConfig": {
       "additionalProperties": false,
       "properties": {
+        "container_port": {
+          "default": 8000,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Container Port",
+          "type": "integer"
+        },
+        "deployment_circuit_breaker_enabled": {
+          "default": true,
+          "title": "Deployment Circuit Breaker Enabled",
+          "type": "boolean"
+        },
+        "deployment_circuit_breaker_rollback": {
+          "default": true,
+          "title": "Deployment Circuit Breaker Rollback",
+          "type": "boolean"
+        },
         "enable_load_balancer": {
           "default": true,
           "title": "Enable Load Balancer",

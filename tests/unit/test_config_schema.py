@@ -166,11 +166,14 @@ def test_deployment_defaults_to_ecs_fargate_with_load_balancer() -> None:
     assert config.deployment.provider == "ecs"
     assert config.deployment.ecs.launch_type == "FARGATE"
     assert config.deployment.ecs.enable_load_balancer is True
+    assert config.deployment.ecs.container_port == 8000
 
     with pytest.raises(ValidationError):
         config.deployment.provider = "ec2"  # type: ignore[misc]
     with pytest.raises(ValidationError):
         config.deployment.ecs.launch_type = "EC2"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        config.deployment.ecs.container_port = 8080  # type: ignore[misc]
 
 
 def test_ecs_deployment_configuration_overrides() -> None:
@@ -181,6 +184,7 @@ def test_ecs_deployment_configuration_overrides() -> None:
                 "ecs": {
                     "launch_type": "EC2",
                     "enable_load_balancer": False,
+                    "container_port": 8080,
                 },
             }
         }
@@ -189,6 +193,14 @@ def test_ecs_deployment_configuration_overrides() -> None:
     assert config.deployment.provider == "ecs"
     assert config.deployment.ecs.launch_type == "EC2"
     assert config.deployment.ecs.enable_load_balancer is False
+    assert config.deployment.ecs.container_port == 8080
+
+
+@pytest.mark.parametrize("bad_port", [0, 65536])
+def test_invalid_ecs_container_port_is_rejected(bad_port: int) -> None:
+    data = make_config_dict(overrides={"deployment": {"ecs": {"container_port": bad_port}}})
+    with pytest.raises(ValidationError):
+        InfrastructureConfig.model_validate(data)
 
 
 @pytest.mark.parametrize("iac_provider", ["cdk", "terraform"])
@@ -294,3 +306,140 @@ def test_unknown_registry_and_ecr_fields_are_rejected() -> None:
         InfrastructureConfig.model_validate(
             make_config_dict(overrides={"registry": {"ecr": {"unknown_field": True}}})
         )
+
+
+def test_backend_health_check_defaults() -> None:
+    config = InfrastructureConfig.model_validate(make_config_dict())
+    assert config.backend.health_check_path == "/health"
+    assert config.backend.health_check_command is None
+    assert config.backend.health_check_interval == 30
+    assert config.backend.health_check_timeout == 5
+    assert config.backend.health_check_retries == 3
+    assert config.backend.health_check_start_period == 30
+
+
+def test_backend_health_check_custom_configuration() -> None:
+    command = ["CMD-SHELL", "curl -f http://localhost:8000/readyz || exit 1"]
+    data = make_config_dict(
+        overrides={
+            "backend": {
+                "health_check_path": "/readyz",
+                "health_check_command": command,
+                "health_check_interval": 60,
+                "health_check_timeout": 10,
+                "health_check_retries": 5,
+                "health_check_start_period": 0,
+            }
+        }
+    )
+    config = InfrastructureConfig.model_validate(data)
+    assert config.backend.health_check_path == "/readyz"
+    assert config.backend.health_check_command == command
+    assert config.backend.health_check_interval == 60
+    assert config.backend.health_check_timeout == 10
+    assert config.backend.health_check_retries == 5
+    assert config.backend.health_check_start_period == 0
+
+
+@pytest.mark.parametrize(
+    "bad_command",
+    [
+        [],
+        [""],
+        ["   "],
+        ["CMD-SHELL", ""],
+        ["CMD-SHELL", "   "],
+    ],
+)
+def test_invalid_backend_health_check_command_is_rejected(bad_command: list[str]) -> None:
+    data = make_config_dict(overrides={"backend": {"health_check_command": bad_command}})
+    with pytest.raises(ValidationError):
+        InfrastructureConfig.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("field_name", "bad_value"),
+    [
+        ("health_check_interval", 4),
+        ("health_check_interval", 301),
+        ("health_check_timeout", 1),
+        ("health_check_timeout", 61),
+        ("health_check_retries", 0),
+        ("health_check_retries", 11),
+        ("health_check_start_period", -1),
+        ("health_check_start_period", 301),
+    ],
+)
+def test_invalid_backend_health_check_timing_values_are_rejected(
+    field_name: str,
+    bad_value: int,
+) -> None:
+    data = make_config_dict(overrides={"backend": {field_name: bad_value}})
+    with pytest.raises(ValidationError):
+        InfrastructureConfig.model_validate(data)
+
+
+@pytest.mark.parametrize("bad_path", ["health", "", "/health check", "  "])
+def test_invalid_backend_health_check_path_is_rejected(bad_path: str) -> None:
+    data = make_config_dict(overrides={"backend": {"health_check_path": bad_path}})
+    with pytest.raises(ValidationError):
+        InfrastructureConfig.model_validate(data)
+
+
+def test_ecs_deployment_circuit_breaker_defaults() -> None:
+    config = InfrastructureConfig.model_validate(make_config_dict())
+    assert config.deployment.ecs.deployment_circuit_breaker_enabled is True
+    assert config.deployment.ecs.deployment_circuit_breaker_rollback is True
+
+    with pytest.raises(ValidationError):
+        config.deployment.ecs.deployment_circuit_breaker_enabled = False  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        config.deployment.ecs.deployment_circuit_breaker_rollback = False  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "rollback"),
+    [
+        (True, True),
+        (True, False),
+        (False, False),
+    ],
+)
+def test_ecs_deployment_circuit_breaker_valid_combinations(
+    enabled: bool,
+    rollback: bool,
+) -> None:
+    data = make_config_dict(
+        overrides={
+            "deployment": {
+                "ecs": {
+                    "deployment_circuit_breaker_enabled": enabled,
+                    "deployment_circuit_breaker_rollback": rollback,
+                }
+            }
+        }
+    )
+    config = InfrastructureConfig.model_validate(data)
+    assert config.deployment.ecs.deployment_circuit_breaker_enabled is enabled
+    assert config.deployment.ecs.deployment_circuit_breaker_rollback is rollback
+
+
+def test_ecs_deployment_circuit_breaker_rejects_rollback_when_disabled() -> None:
+    data = make_config_dict(
+        overrides={
+            "deployment": {
+                "ecs": {
+                    "deployment_circuit_breaker_enabled": False,
+                    "deployment_circuit_breaker_rollback": True,
+                }
+            }
+        }
+    )
+    with pytest.raises(
+        ValidationError,
+        match=(
+            r"deployment\.ecs\.deployment_circuit_breaker_rollback cannot be true "
+            r"when deployment_circuit_breaker_enabled is false\."
+        ),
+    ):
+        InfrastructureConfig.model_validate(data)

@@ -15,6 +15,7 @@ class AlbConstruct(Construct):
         *,
         vpc: ec2.IVpc,
         target_port: int = 8000,
+        health_check_path: str = "/health",
     ) -> None:
         super().__init__(scope, construct_id)
 
@@ -47,6 +48,7 @@ class AlbConstruct(Construct):
             port=target_port,
             protocol=elbv2.ApplicationProtocol.HTTP,
             target_type=elbv2.TargetType.IP,
+            health_check=elbv2.HealthCheck(path=health_check_path),
         )
 
         self.listener = self.load_balancer.add_listener(

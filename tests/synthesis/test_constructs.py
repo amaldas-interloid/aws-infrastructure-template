@@ -6,6 +6,7 @@ import json
 
 import aws_cdk as cdk
 import pytest
+from aws_cdk import aws_ecs as ecs
 from aws_cdk.assertions import Match, Template
 
 from aws_infrastructure_template.config import EcrConfig, InfrastructureConfig
@@ -15,6 +16,8 @@ from aws_infrastructure_template.providers.cdk.constructs import (
     DatabaseConstruct,
     EcrRepositoryConstruct,
     EcsClusterConstruct,
+    EcsFargateServiceConstruct,
+    EcsFargateTaskDefinitionConstruct,
     FrontendConstruct,
     VpcConstruct,
 )
@@ -128,13 +131,27 @@ def test_ecr_repository_construct_mutable_tags() -> None:
 
 
 def test_ecs_cluster_construct_creates_single_cluster_only() -> None:
+    vpc_only_app = cdk.App()
+    vpc_only_stack = cdk.Stack(vpc_only_app, "TestEcsClusterVpcOnlyStack")
+    VpcConstruct(vpc_only_stack, "Vpc")
+    vpc_only_resources = Template.from_stack(vpc_only_stack).to_json().get("Resources", {})
+
     app = cdk.App()
     stack = cdk.Stack(app, "TestEcsClusterConstructStack")
-    construct = EcsClusterConstruct(stack, "Ecs")
+    vpc_construct = VpcConstruct(stack, "Vpc")
+    construct = EcsClusterConstruct(stack, "Ecs", vpc=vpc_construct.vpc)
 
-    assert construct.cluster is not None
+    assert isinstance(construct.cluster, ecs.Cluster)
+    assert construct.cluster.vpc is vpc_construct.vpc
+
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::ECS::Cluster", 1)
+    template.resource_count_is("AWS::EC2::VPC", 1)
+    template.resource_count_is("AWS::AutoScaling::AutoScalingGroup", 0)
+    template.resource_count_is("AWS::EC2::Instance", 0)
+    template.resource_count_is("AWS::ECS::CapacityProvider", 0)
+    template.resource_count_is("AWS::ECS::Service", 0)
+    template.resource_count_is("AWS::EC2::SecurityGroup", 0)
     template.has_resource_properties(
         "AWS::ECS::Cluster",
         {
@@ -142,7 +159,7 @@ def test_ecs_cluster_construct_creates_single_cluster_only() -> None:
         },
     )
     resources = template.to_json().get("Resources", {})
-    assert len(resources) == 1
+    assert len(resources) == len(vpc_only_resources) + 1
 
 
 def test_vpc_construct_creates_two_az_public_and_private_vpc() -> None:
@@ -294,13 +311,16 @@ def test_alb_construct_creates_internet_facing_alb_with_defaults() -> None:
     assert len(tg_ids) == 1
     assert len(alb_ids) == 1
 
+    alb_subnets = resources[alb_ids[0]]["Properties"]["Subnets"]
+    assert len(alb_subnets) == len(public_subnet_ids)
+    assert {subnet["Ref"] for subnet in alb_subnets} == public_subnet_ids
+
     template.has_resource_properties(
         "AWS::ElasticLoadBalancingV2::LoadBalancer",
         {
             "Scheme": "internet-facing",
             "Type": "application",
             "SecurityGroups": [{"Fn::GetAtt": [sg_ids[0], "GroupId"]}],
-            "Subnets": Match.array_equals([{"Ref": subnet_id} for subnet_id in public_subnet_ids]),
         },
     )
 
@@ -360,5 +380,544 @@ def test_alb_construct_allows_target_port_override() -> None:
             "Protocol": "HTTP",
             "TargetType": "ip",
             "Targets": Match.absent(),
+        },
+    )
+
+
+def _statement_actions(statement: dict[str, object]) -> set[str]:
+    action = statement.get("Action")
+    if isinstance(action, str):
+        return {action}
+    if isinstance(action, list):
+        return {item for item in action if isinstance(item, str)}
+    return set()
+
+
+def test_ecs_fargate_task_definition_construct_defaults() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcsFargateTaskDefDefaultsStack")
+    ecr_construct = EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+    task_def_construct = EcsFargateTaskDefinitionConstruct(
+        stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="v1.0.0",
+        container_port=8000,
+    )
+
+    assert task_def_construct.execution_role is not None
+    assert task_def_construct.log_group is not None
+    assert task_def_construct.task_definition is not None
+    assert task_def_construct.container is not None
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECS::TaskDefinition", 1)
+    template.resource_count_is("AWS::ECS::Service", 0)
+    template.resource_count_is("AWS::ECS::Cluster", 0)
+    # CDK's FargateTaskDefinition also creates an empty default TaskRole when none is passed.
+    template.resource_count_is("AWS::IAM::Role", 2)
+    template.resource_count_is("AWS::IAM::Policy", 1)
+    template.resource_count_is("AWS::Logs::LogGroup", 1)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+
+    resources = template.to_json().get("Resources", {})
+    repo_ids = [
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::ECR::Repository"
+    ]
+    log_group_ids = [
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::Logs::LogGroup"
+    ]
+    policy_ids = [
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::IAM::Policy"
+    ]
+    task_def_res = next(
+        res for res in resources.values() if res["Type"] == "AWS::ECS::TaskDefinition"
+    )
+    assert len(repo_ids) == 1
+    assert len(log_group_ids) == 1
+    assert len(policy_ids) == 1
+
+    repo_id = repo_ids[0]
+    execution_role_id = task_def_res["Properties"]["ExecutionRoleArn"]["Fn::GetAtt"][0]
+    log_group_id = log_group_ids[0]
+    policy_id = policy_ids[0]
+
+    assert resources[execution_role_id]["Type"] == "AWS::IAM::Role"
+    assert resources[execution_role_id]["Properties"]["AssumeRolePolicyDocument"] == {
+        "Statement": [
+            {
+                "Action": "sts:AssumeRole",
+                "Effect": "Allow",
+                "Principal": {"Service": "ecs-tasks.amazonaws.com"},
+            }
+        ],
+        "Version": "2012-10-17",
+    }
+    assert "ManagedPolicyArns" not in resources[execution_role_id]["Properties"]
+
+    template.has_resource(
+        "AWS::Logs::LogGroup",
+        {
+            "DeletionPolicy": "Retain",
+            "UpdateReplacePolicy": "Retain",
+            "Properties": {
+                "RetentionInDays": 30,
+            },
+        },
+    )
+
+    policy_props = resources[policy_id]["Properties"]
+    assert policy_props["Roles"] == [{"Ref": execution_role_id}]
+    statements: list[dict[str, object]] = policy_props["PolicyDocument"]["Statement"]
+
+    ecr_repo_arn = {"Fn::GetAtt": [repo_id, "Arn"]}
+    log_group_arn = {"Fn::GetAtt": [log_group_id, "Arn"]}
+
+    ecr_pull_stmt = next(stmt for stmt in statements if stmt.get("Resource") == ecr_repo_arn)
+    assert ecr_pull_stmt.get("Effect") == "Allow"
+    assert {
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage",
+    }.issubset(_statement_actions(ecr_pull_stmt))
+
+    ecr_auth_stmt = next(
+        stmt for stmt in statements if "ecr:GetAuthorizationToken" in _statement_actions(stmt)
+    )
+    assert ecr_auth_stmt.get("Effect") == "Allow"
+    assert ecr_auth_stmt.get("Resource") == "*"
+
+    logs_write_stmt = next(stmt for stmt in statements if stmt.get("Resource") == log_group_arn)
+    assert logs_write_stmt.get("Effect") == "Allow"
+    assert {"logs:CreateLogStream", "logs:PutLogEvents"}.issubset(
+        _statement_actions(logs_write_stmt)
+    )
+
+    template.has_resource_properties(
+        "AWS::ECS::TaskDefinition",
+        {
+            "Cpu": "256",
+            "Memory": "512",
+            "NetworkMode": "awsvpc",
+            "RequiresCompatibilities": ["FARGATE"],
+            "ExecutionRoleArn": {"Fn::GetAtt": [execution_role_id, "Arn"]},
+            "ContainerDefinitions": [
+                Match.object_like(
+                    {
+                        "Name": "backend",
+                        "Essential": True,
+                        "PortMappings": [
+                            {
+                                "ContainerPort": 8000,
+                                "Protocol": "tcp",
+                            }
+                        ],
+                        "LogConfiguration": {
+                            "LogDriver": "awslogs",
+                            "Options": {
+                                "awslogs-group": {"Ref": log_group_id},
+                                "awslogs-region": {"Ref": "AWS::Region"},
+                                "awslogs-stream-prefix": "backend",
+                            },
+                        },
+                        "HealthCheck": {
+                            "Command": [
+                                "CMD-SHELL",
+                                (
+                                    'python -c "import urllib.request; '
+                                    "urllib.request.urlopen('http://127.0.0.1:8000/health', "
+                                    'timeout=3)" || exit 1'
+                                ),
+                            ],
+                            "Interval": 30,
+                            "Timeout": 5,
+                            "Retries": 3,
+                            "StartPeriod": 30,
+                        },
+                    }
+                )
+            ],
+        },
+    )
+
+    container_defs = task_def_res["Properties"]["ContainerDefinitions"]
+    assert len(container_defs) == 1
+    image_join = container_defs[0]["Image"]
+    assert "Fn::Join" in image_join
+    image_parts = json.dumps(image_join["Fn::Join"][1])
+    assert repo_id in image_parts
+    assert ":v1.0.0" in image_parts
+
+
+def test_ecs_fargate_task_definition_construct_custom_port_and_sizing() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcsFargateTaskDefCustomStack")
+    ecr_construct = EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+    EcsFargateTaskDefinitionConstruct(
+        stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="sha-abc123",
+        container_port=8080,
+        cpu=512,
+        memory_limit_mib=1024,
+    )
+
+    template = Template.from_stack(stack)
+    resources = template.to_json().get("Resources", {})
+    repo_ids = [
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::ECR::Repository"
+    ]
+    assert len(repo_ids) == 1
+    repo_id = repo_ids[0]
+
+    template.resource_count_is("AWS::ECS::TaskDefinition", 1)
+    template.has_resource_properties(
+        "AWS::ECS::TaskDefinition",
+        {
+            "Cpu": "512",
+            "Memory": "1024",
+            "NetworkMode": "awsvpc",
+            "RequiresCompatibilities": ["FARGATE"],
+            "ContainerDefinitions": [
+                Match.object_like(
+                    {
+                        "Name": "backend",
+                        "Essential": True,
+                        "PortMappings": [
+                            {
+                                "ContainerPort": 8080,
+                                "Protocol": "tcp",
+                            }
+                        ],
+                    }
+                )
+            ],
+        },
+    )
+
+    task_def_res = next(
+        res for res in resources.values() if res["Type"] == "AWS::ECS::TaskDefinition"
+    )
+    image_parts = json.dumps(task_def_res["Properties"]["ContainerDefinitions"][0]["Image"])
+    assert repo_id in image_parts
+    assert ":sha-abc123" in image_parts
+
+
+def test_ecs_fargate_task_definition_construct_custom_health_check_path() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcsFargateTaskDefHealthPathStack")
+    ecr_construct = EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+    EcsFargateTaskDefinitionConstruct(
+        stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="v1.2.3",
+        container_port=8080,
+        health_check_path="/readyz",
+    )
+
+    template = Template.from_stack(stack)
+    template.has_resource_properties(
+        "AWS::ECS::TaskDefinition",
+        {
+            "ContainerDefinitions": [
+                Match.object_like(
+                    {
+                        "Name": "backend",
+                        "HealthCheck": {
+                            "Command": [
+                                "CMD-SHELL",
+                                (
+                                    'python -c "import urllib.request; '
+                                    "urllib.request.urlopen('http://127.0.0.1:8080/readyz', "
+                                    'timeout=3)" || exit 1'
+                                ),
+                            ],
+                            "Interval": 30,
+                            "Timeout": 5,
+                            "Retries": 3,
+                            "StartPeriod": 30,
+                        },
+                    }
+                )
+            ],
+        },
+    )
+
+
+def test_ecs_fargate_task_definition_construct_custom_health_check_command() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcsFargateTaskDefHealthCmdStack")
+    ecr_construct = EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+    custom_command = ["CMD-SHELL", "curl -f http://127.0.0.1:8000/livez || exit 1"]
+    EcsFargateTaskDefinitionConstruct(
+        stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="v1.2.3",
+        container_port=8000,
+        health_check_path="/ignored",
+        health_check_command=custom_command,
+        health_check_interval=60,
+        health_check_timeout=10,
+        health_check_retries=5,
+        health_check_start_period=45,
+    )
+
+    template = Template.from_stack(stack)
+    template.has_resource_properties(
+        "AWS::ECS::TaskDefinition",
+        {
+            "ContainerDefinitions": [
+                Match.object_like(
+                    {
+                        "Name": "backend",
+                        "HealthCheck": {
+                            "Command": custom_command,
+                            "Interval": 60,
+                            "Timeout": 10,
+                            "Retries": 5,
+                            "StartPeriod": 45,
+                        },
+                    }
+                )
+            ],
+        },
+    )
+
+
+def test_ecs_fargate_service_construct_with_alb_defaults() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcsFargateServiceWithAlbStack")
+    vpc_construct = VpcConstruct(stack, "Vpc")
+    cluster_construct = EcsClusterConstruct(stack, "Cluster", vpc=vpc_construct.vpc)
+    alb_construct = AlbConstruct(stack, "Alb", vpc=vpc_construct.vpc, target_port=8000)
+    ecr_construct = EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+    task_def_construct = EcsFargateTaskDefinitionConstruct(
+        stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="v1.0.0",
+        container_port=8000,
+    )
+    service_construct = EcsFargateServiceConstruct(
+        stack,
+        "Service",
+        cluster=cluster_construct.cluster,
+        task_definition=task_def_construct.task_definition,
+        vpc=vpc_construct.vpc,
+        container_port=8000,
+        alb_security_group=alb_construct.security_group,
+        target_group=alb_construct.target_group,
+    )
+
+    assert service_construct.security_group is not None
+    assert service_construct.service is not None
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECS::Service", 1)
+    template.resource_count_is("AWS::EC2::SecurityGroup", 2)
+    template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
+
+    resources = template.to_json().get("Resources", {})
+    vpc_id = next(
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::EC2::VPC"
+    )
+    cluster_id = next(
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::ECS::Cluster"
+    )
+    task_def_id = next(
+        logical_id
+        for logical_id, res in resources.items()
+        if res["Type"] == "AWS::ECS::TaskDefinition"
+    )
+    target_group_id = next(
+        logical_id
+        for logical_id, res in resources.items()
+        if res["Type"] == "AWS::ElasticLoadBalancingV2::TargetGroup"
+    )
+    private_subnet_ids = {
+        logical_id
+        for logical_id, res in resources.items()
+        if res["Type"] == "AWS::EC2::Subnet"
+        and res["Properties"].get("MapPublicIpOnLaunch") is False
+    }
+    assert len(private_subnet_ids) == 2
+
+    service_sg_id = stack.get_logical_id(service_construct.security_group.node.default_child)
+    alb_sg_id = stack.get_logical_id(alb_construct.security_group.node.default_child)
+
+    service_sg_props = resources[service_sg_id]["Properties"]
+    assert service_sg_props["VpcId"] == {"Ref": vpc_id}
+    assert "SecurityGroupIngress" not in service_sg_props
+    assert service_sg_props["SecurityGroupEgress"] == [
+        {
+            "CidrIp": "0.0.0.0/0",
+            "Description": "Allow all outbound traffic by default",
+            "IpProtocol": "-1",
+        }
+    ]
+
+    template.has_resource_properties(
+        "AWS::EC2::SecurityGroupIngress",
+        {
+            "FromPort": 8000,
+            "ToPort": 8000,
+            "IpProtocol": "tcp",
+            "GroupId": {"Fn::GetAtt": [service_sg_id, "GroupId"]},
+            "SourceSecurityGroupId": {"Fn::GetAtt": [alb_sg_id, "GroupId"]},
+            "CidrIp": Match.absent(),
+        },
+    )
+
+    service_res = next(res for res in resources.values() if res["Type"] == "AWS::ECS::Service")
+    service_subnets = service_res["Properties"]["NetworkConfiguration"]["AwsvpcConfiguration"][
+        "Subnets"
+    ]
+    assert len(service_subnets) == 2
+    assert {subnet["Ref"] for subnet in service_subnets} == private_subnet_ids
+
+    template.has_resource_properties(
+        "AWS::ECS::Service",
+        {
+            "Cluster": {"Ref": cluster_id},
+            "TaskDefinition": {"Ref": task_def_id},
+            "LaunchType": "FARGATE",
+            "DesiredCount": 1,
+            "NetworkConfiguration": {
+                "AwsvpcConfiguration": {
+                    "AssignPublicIp": "DISABLED",
+                    "SecurityGroups": [{"Fn::GetAtt": [service_sg_id, "GroupId"]}],
+                }
+            },
+            "LoadBalancers": [
+                {
+                    "ContainerName": "backend",
+                    "ContainerPort": 8000,
+                    "TargetGroupArn": {"Ref": target_group_id},
+                }
+            ],
+        },
+    )
+
+
+def test_ecs_fargate_service_construct_with_alb_security_group_only() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcsFargateServiceAlbSgOnlyStack")
+    vpc_construct = VpcConstruct(stack, "Vpc")
+    cluster_construct = EcsClusterConstruct(stack, "Cluster", vpc=vpc_construct.vpc)
+    alb_construct = AlbConstruct(stack, "Alb", vpc=vpc_construct.vpc, target_port=8080)
+    ecr_construct = EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+    task_def_construct = EcsFargateTaskDefinitionConstruct(
+        stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="v1.0.0",
+        container_port=8080,
+    )
+    service_construct = EcsFargateServiceConstruct(
+        stack,
+        "Service",
+        cluster=cluster_construct.cluster,
+        task_definition=task_def_construct.task_definition,
+        vpc=vpc_construct.vpc,
+        container_port=8080,
+        alb_security_group=alb_construct.security_group,
+    )
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECS::Service", 1)
+    template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
+
+    service_sg_id = stack.get_logical_id(service_construct.security_group.node.default_child)
+    alb_sg_id = stack.get_logical_id(alb_construct.security_group.node.default_child)
+
+    template.has_resource_properties(
+        "AWS::EC2::SecurityGroupIngress",
+        {
+            "FromPort": 8080,
+            "ToPort": 8080,
+            "IpProtocol": "tcp",
+            "GroupId": {"Fn::GetAtt": [service_sg_id, "GroupId"]},
+            "SourceSecurityGroupId": {"Fn::GetAtt": [alb_sg_id, "GroupId"]},
+            "CidrIp": Match.absent(),
+        },
+    )
+    template.has_resource_properties(
+        "AWS::ECS::Service",
+        {
+            "LaunchType": "FARGATE",
+            "DesiredCount": 1,
+            "LoadBalancers": Match.absent(),
+        },
+    )
+
+
+def test_ecs_fargate_service_construct_without_alb_and_custom_desired_count() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcsFargateServiceNoAlbStack")
+    vpc_construct = VpcConstruct(stack, "Vpc")
+    cluster_construct = EcsClusterConstruct(stack, "Cluster", vpc=vpc_construct.vpc)
+    ecr_construct = EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+    task_def_construct = EcsFargateTaskDefinitionConstruct(
+        stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="v1.0.0",
+        container_port=8080,
+    )
+    service_construct = EcsFargateServiceConstruct(
+        stack,
+        "Service",
+        cluster=cluster_construct.cluster,
+        task_definition=task_def_construct.task_definition,
+        vpc=vpc_construct.vpc,
+        container_port=8080,
+        desired_count=3,
+    )
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECS::Service", 1)
+    template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+    template.resource_count_is("AWS::EC2::SecurityGroupIngress", 0)
+    template.resource_count_is("AWS::ElasticLoadBalancingV2::TargetGroup", 0)
+
+    resources = template.to_json().get("Resources", {})
+    vpc_id = next(
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::EC2::VPC"
+    )
+    private_subnet_ids = {
+        logical_id
+        for logical_id, res in resources.items()
+        if res["Type"] == "AWS::EC2::Subnet"
+        and res["Properties"].get("MapPublicIpOnLaunch") is False
+    }
+    assert len(private_subnet_ids) == 2
+
+    service_sg_id = stack.get_logical_id(service_construct.security_group.node.default_child)
+    service_sg_props = resources[service_sg_id]["Properties"]
+    assert service_sg_props["VpcId"] == {"Ref": vpc_id}
+    assert "SecurityGroupIngress" not in service_sg_props
+
+    service_res = next(res for res in resources.values() if res["Type"] == "AWS::ECS::Service")
+    service_subnets = service_res["Properties"]["NetworkConfiguration"]["AwsvpcConfiguration"][
+        "Subnets"
+    ]
+    assert len(service_subnets) == 2
+    assert {subnet["Ref"] for subnet in service_subnets} == private_subnet_ids
+
+    template.has_resource_properties(
+        "AWS::ECS::Service",
+        {
+            "LaunchType": "FARGATE",
+            "DesiredCount": 3,
+            "NetworkConfiguration": {
+                "AwsvpcConfiguration": {
+                    "AssignPublicIp": "DISABLED",
+                    "SecurityGroups": [{"Fn::GetAtt": [service_sg_id, "GroupId"]}],
+                }
+            },
+            "LoadBalancers": Match.absent(),
         },
     )

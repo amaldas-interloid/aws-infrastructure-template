@@ -6,7 +6,7 @@ import json
 
 import aws_cdk as cdk
 import pytest
-from aws_cdk.assertions import Template
+from aws_cdk.assertions import Match, Template
 
 from aws_infrastructure_template.config import InfrastructureConfig
 from aws_infrastructure_template.contracts import CONTRACT_VERSION
@@ -106,6 +106,242 @@ def _assert_ecs_vpc_layout(template: Template) -> None:
         assert "GatewayId" not in default_routes[0]
 
 
+def _assert_alb_layout(
+    template: Template,
+    *,
+    target_port: int = 8000,
+    expected_security_groups: int = 1,
+) -> None:
+    template.resource_count_is("AWS::ElasticLoadBalancingV2::LoadBalancer", 1)
+    template.resource_count_is("AWS::ElasticLoadBalancingV2::Listener", 1)
+    template.resource_count_is("AWS::ElasticLoadBalancingV2::TargetGroup", 1)
+    template.resource_count_is("AWS::EC2::SecurityGroup", expected_security_groups)
+    template.has_resource_properties(
+        "AWS::ElasticLoadBalancingV2::LoadBalancer",
+        {
+            "Scheme": "internet-facing",
+            "Type": "application",
+        },
+    )
+    template.has_resource_properties(
+        "AWS::ElasticLoadBalancingV2::Listener",
+        {
+            "Port": 80,
+            "Protocol": "HTTP",
+        },
+    )
+    template.has_resource_properties(
+        "AWS::ElasticLoadBalancingV2::TargetGroup",
+        {
+            "Port": target_port,
+            "Protocol": "HTTP",
+            "TargetType": "ip",
+        },
+    )
+
+
+def _assert_no_alb_resources(
+    template: Template,
+    *,
+    expected_security_groups: int = 0,
+) -> None:
+    template.resource_count_is("AWS::ElasticLoadBalancingV2::LoadBalancer", 0)
+    template.resource_count_is("AWS::ElasticLoadBalancingV2::Listener", 0)
+    template.resource_count_is("AWS::ElasticLoadBalancingV2::TargetGroup", 0)
+    template.resource_count_is("AWS::EC2::SecurityGroup", expected_security_groups)
+
+
+def _assert_fargate_task_definition(
+    template: Template,
+    *,
+    container_port: int = 8000,
+    health_check_path: str = "/health",
+    health_check_command: list[str] | None = None,
+    health_check_interval: int = 30,
+    health_check_timeout: int = 5,
+    health_check_retries: int = 3,
+    health_check_start_period: int = 30,
+) -> None:
+    template_json = template.to_json()
+    parameters = template_json.get("Parameters", {})
+    assert "BackendImageTag" in parameters
+    image_tag_param = parameters["BackendImageTag"]
+    assert image_tag_param["Type"] == "String"
+    assert (
+        image_tag_param["Description"]
+        == "Immutable ECR image tag to deploy, such as a Git commit SHA."
+    )
+    assert "Default" not in image_tag_param
+
+    template.resource_count_is("AWS::ECS::TaskDefinition", 1)
+    template.resource_count_is("AWS::Logs::LogGroup", 1)
+    template.resource_count_is("AWS::IAM::Role", 2)
+    template.resource_count_is("AWS::IAM::Policy", 1)
+
+    resources = template_json.get("Resources", {})
+    repo_ids = [
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::ECR::Repository"
+    ]
+    assert len(repo_ids) == 1
+    repo_id = repo_ids[0]
+
+    task_def_res = next(
+        res for res in resources.values() if res["Type"] == "AWS::ECS::TaskDefinition"
+    )
+    props = task_def_res["Properties"]
+    assert props["RequiresCompatibilities"] == ["FARGATE"]
+    assert props["NetworkMode"] == "awsvpc"
+    assert props["Cpu"] == "256"
+    assert props["Memory"] == "512"
+
+    container_defs = props["ContainerDefinitions"]
+    assert len(container_defs) == 1
+    container = container_defs[0]
+    assert container["Name"] == "backend"
+    assert container["Essential"] is True
+    assert container["PortMappings"] == [
+        {
+            "ContainerPort": container_port,
+            "Protocol": "tcp",
+        }
+    ]
+    expected_command = (
+        health_check_command
+        if health_check_command is not None
+        else [
+            "CMD-SHELL",
+            (
+                'python -c "import urllib.request; '
+                f"urllib.request.urlopen('http://127.0.0.1:{container_port}"
+                f"{health_check_path}', timeout=3)\" || exit 1"
+            ),
+        ]
+    )
+    assert container["HealthCheck"] == {
+        "Command": expected_command,
+        "Interval": health_check_interval,
+        "Timeout": health_check_timeout,
+        "Retries": health_check_retries,
+        "StartPeriod": health_check_start_period,
+    }
+
+    image_join = container["Image"]["Fn::Join"]
+    assert image_join[0] == ""
+    parts = image_join[1]
+    assert {"Ref": repo_id} in parts
+    assert {"Ref": "BackendImageTag"} in parts
+    tag_index = parts.index({"Ref": "BackendImageTag"})
+    assert tag_index > 0
+    assert parts[tag_index - 1] == ":"
+
+
+def _assert_no_fargate_task_definition(template: Template) -> None:
+    template.resource_count_is("AWS::ECS::TaskDefinition", 0)
+    template.resource_count_is("AWS::Logs::LogGroup", 0)
+    template.resource_count_is("AWS::IAM::Role", 0)
+    template.resource_count_is("AWS::IAM::Policy", 0)
+    assert "BackendImageTag" not in template.to_json().get("Parameters", {})
+
+
+def _assert_fargate_service(
+    template: Template,
+    *,
+    stack: BackendStack,
+    container_port: int = 8000,
+    with_alb: bool = True,
+) -> None:
+    assert stack.vpc is not None
+    assert stack.ecs is not None
+    assert stack.task_definition is not None
+    assert stack.service is not None
+
+    template.resource_count_is("AWS::ECS::Service", 1)
+    resources = template.to_json().get("Resources", {})
+
+    cluster_id = next(
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::ECS::Cluster"
+    )
+    task_def_id = next(
+        logical_id
+        for logical_id, res in resources.items()
+        if res["Type"] == "AWS::ECS::TaskDefinition"
+    )
+    vpc_id = next(
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::EC2::VPC"
+    )
+    private_subnet_ids = {
+        logical_id
+        for logical_id, res in resources.items()
+        if res["Type"] == "AWS::EC2::Subnet"
+        and res["Properties"].get("MapPublicIpOnLaunch") is False
+    }
+    assert len(private_subnet_ids) == 2
+
+    service_sg_id = stack.get_logical_id(stack.service.security_group.node.default_child)
+    service_sg_props = resources[service_sg_id]["Properties"]
+    assert service_sg_props["VpcId"] == {"Ref": vpc_id}
+    assert "SecurityGroupIngress" not in service_sg_props
+
+    service_res = next(res for res in resources.values() if res["Type"] == "AWS::ECS::Service")
+    awsvpc_config = service_res["Properties"]["NetworkConfiguration"]["AwsvpcConfiguration"]
+    assert len(awsvpc_config["Subnets"]) == len(private_subnet_ids)
+    assert {subnet["Ref"] for subnet in awsvpc_config["Subnets"]} == private_subnet_ids
+
+    if with_alb:
+        assert stack.alb is not None
+        alb_sg_id = stack.get_logical_id(stack.alb.security_group.node.default_child)
+        target_group_id = next(
+            logical_id
+            for logical_id, res in resources.items()
+            if res["Type"] == "AWS::ElasticLoadBalancingV2::TargetGroup"
+        )
+        assert service_sg_id != alb_sg_id
+        template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
+        template.has_resource_properties(
+            "AWS::EC2::SecurityGroupIngress",
+            {
+                "FromPort": container_port,
+                "ToPort": container_port,
+                "IpProtocol": "tcp",
+                "GroupId": {"Fn::GetAtt": [service_sg_id, "GroupId"]},
+                "SourceSecurityGroupId": {"Fn::GetAtt": [alb_sg_id, "GroupId"]},
+                "CidrIp": Match.absent(),
+            },
+        )
+        expected_load_balancers: object = [
+            {
+                "ContainerName": "backend",
+                "ContainerPort": container_port,
+                "TargetGroupArn": {"Ref": target_group_id},
+            }
+        ]
+    else:
+        assert stack.alb is None
+        template.resource_count_is("AWS::EC2::SecurityGroupIngress", 0)
+        expected_load_balancers = Match.absent()
+
+    template.has_resource_properties(
+        "AWS::ECS::Service",
+        {
+            "Cluster": {"Ref": cluster_id},
+            "TaskDefinition": {"Ref": task_def_id},
+            "LaunchType": "FARGATE",
+            "DesiredCount": 1,
+            "NetworkConfiguration": {
+                "AwsvpcConfiguration": {
+                    "AssignPublicIp": "DISABLED",
+                    "SecurityGroups": [{"Fn::GetAtt": [service_sg_id, "GroupId"]}],
+                }
+            },
+            "LoadBalancers": expected_load_balancers,
+        },
+    )
+
+
+def _assert_no_fargate_service(template: Template) -> None:
+    template.resource_count_is("AWS::ECS::Service", 0)
+
+
 @pytest.mark.parametrize(
     ("stack_cls", "component"),
     [
@@ -130,9 +366,16 @@ def test_each_stack_synthesizes_independently_with_zero_resources(
     template = Template.from_stack(stack)
     template_json = template.to_json()
     if stack_cls is BackendStack:
+        assert stack.alb is not None
+        assert stack.image_tag_parameter is not None
+        assert stack.task_definition is not None
+        assert stack.service is not None
         template.resource_count_is("AWS::ECR::Repository", 1)
         template.resource_count_is("AWS::ECS::Cluster", 1)
         _assert_ecs_vpc_layout(template)
+        _assert_alb_layout(template, expected_security_groups=2)
+        _assert_fargate_task_definition(template)
+        _assert_fargate_service(template, stack=stack)
     else:
         assert template_json.get("Resources", {}) == {}
     metadata = template_json["Metadata"]["aws-infrastructure-template"]
@@ -168,10 +411,17 @@ def test_backend_stack_with_ecr_registry() -> None:
     assert stack.ecr is not None
     assert stack.vpc is not None
     assert stack.ecs is not None
+    assert stack.alb is not None
+    assert stack.image_tag_parameter is not None
+    assert stack.task_definition is not None
+    assert stack.service is not None
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::ECR::Repository", 1)
     template.resource_count_is("AWS::ECS::Cluster", 1)
     _assert_ecs_vpc_layout(template)
+    _assert_alb_layout(template, expected_security_groups=2)
+    _assert_fargate_task_definition(template)
+    _assert_fargate_service(template, stack=stack)
     template.has_resource_properties(
         "AWS::ECR::Repository",
         {
@@ -191,10 +441,160 @@ def test_backend_stack_with_dockerhub_registry() -> None:
     assert stack.ecr is None
     assert stack.vpc is not None
     assert stack.ecs is not None
+    assert stack.alb is not None
+    assert stack.image_tag_parameter is None
+    assert stack.task_definition is None
+    assert stack.service is None
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::ECR::Repository", 0)
     template.resource_count_is("AWS::ECS::Cluster", 1)
     _assert_ecs_vpc_layout(template)
+    _assert_alb_layout(template)
+    _assert_no_fargate_task_definition(template)
+    _assert_no_fargate_service(template)
+
+
+def test_backend_stack_with_ecs_ec2_launch_type() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "deployment": {
+                    "provider": "ecs",
+                    "ecs": {"launch_type": "EC2"},
+                }
+            }
+        )
+    )
+    app = cdk.App()
+    stack = BackendStack(app, config=config)
+
+    assert stack.ecr is not None
+    assert stack.vpc is not None
+    assert stack.ecs is not None
+    assert stack.alb is not None
+    assert stack.image_tag_parameter is None
+    assert stack.task_definition is None
+    assert stack.service is None
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+    template.resource_count_is("AWS::ECS::Cluster", 1)
+    _assert_ecs_vpc_layout(template)
+    _assert_alb_layout(template)
+    _assert_no_fargate_task_definition(template)
+    _assert_no_fargate_service(template)
+
+
+def test_backend_stack_with_default_ecs_container_port() -> None:
+    config = InfrastructureConfig.model_validate(make_config_dict())
+    assert config.deployment.ecs.container_port == 8000
+
+    app = cdk.App()
+    stack = BackendStack(app, config=config)
+
+    assert stack.ecr is not None
+    assert stack.vpc is not None
+    assert stack.ecs is not None
+    assert stack.alb is not None
+    assert stack.image_tag_parameter is not None
+    assert stack.task_definition is not None
+    assert stack.service is not None
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+    template.resource_count_is("AWS::ECS::Cluster", 1)
+    _assert_ecs_vpc_layout(template)
+    _assert_alb_layout(template, target_port=8000, expected_security_groups=2)
+    _assert_fargate_task_definition(template, container_port=8000)
+    _assert_fargate_service(template, stack=stack, container_port=8000, with_alb=True)
+
+
+def test_backend_stack_with_custom_ecs_container_port() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "deployment": {
+                    "provider": "ecs",
+                    "ecs": {"container_port": 8080},
+                }
+            }
+        )
+    )
+    app = cdk.App()
+    stack = BackendStack(app, config=config)
+
+    assert stack.ecr is not None
+    assert stack.vpc is not None
+    assert stack.ecs is not None
+    assert stack.alb is not None
+    assert stack.image_tag_parameter is not None
+    assert stack.task_definition is not None
+    assert stack.service is not None
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+    template.resource_count_is("AWS::ECS::Cluster", 1)
+    _assert_ecs_vpc_layout(template)
+    _assert_alb_layout(template, target_port=8080, expected_security_groups=2)
+    _assert_fargate_task_definition(template, container_port=8080)
+    _assert_fargate_service(template, stack=stack, container_port=8080, with_alb=True)
+
+
+def test_backend_stack_with_ecs_and_alb_enabled() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "deployment": {
+                    "provider": "ecs",
+                    "ecs": {"enable_load_balancer": True},
+                }
+            }
+        )
+    )
+    app = cdk.App()
+    stack = BackendStack(app, config=config)
+
+    assert stack.ecr is not None
+    assert stack.vpc is not None
+    assert stack.ecs is not None
+    assert stack.alb is not None
+    assert stack.image_tag_parameter is not None
+    assert stack.task_definition is not None
+    assert stack.service is not None
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+    template.resource_count_is("AWS::ECS::Cluster", 1)
+    _assert_ecs_vpc_layout(template)
+    _assert_alb_layout(template, expected_security_groups=2)
+    _assert_fargate_task_definition(template)
+    _assert_fargate_service(template, stack=stack, container_port=8000, with_alb=True)
+
+
+def test_backend_stack_with_ecs_and_alb_disabled() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "deployment": {
+                    "provider": "ecs",
+                    "ecs": {"enable_load_balancer": False},
+                }
+            }
+        )
+    )
+    app = cdk.App()
+    stack = BackendStack(app, config=config)
+
+    assert stack.ecr is not None
+    assert stack.vpc is not None
+    assert stack.ecs is not None
+    assert stack.alb is None
+    assert stack.image_tag_parameter is not None
+    assert stack.task_definition is not None
+    assert stack.service is not None
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+    template.resource_count_is("AWS::ECS::Cluster", 1)
+    _assert_ecs_vpc_layout(template)
+    _assert_no_alb_resources(template, expected_security_groups=1)
+    _assert_fargate_task_definition(template)
+    _assert_fargate_service(template, stack=stack, container_port=8000, with_alb=False)
 
 
 def test_backend_stack_with_ec2_deployment() -> None:
@@ -206,6 +606,10 @@ def test_backend_stack_with_ec2_deployment() -> None:
 
     assert stack.vpc is None
     assert stack.ecs is None
+    assert stack.alb is None
+    assert stack.image_tag_parameter is None
+    assert stack.task_definition is None
+    assert stack.service is None
     assert stack.ecr is not None
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::EC2::VPC", 0)
@@ -214,6 +618,9 @@ def test_backend_stack_with_ec2_deployment() -> None:
     template.resource_count_is("AWS::EC2::NatGateway", 0)
     template.resource_count_is("AWS::ECS::Cluster", 0)
     template.resource_count_is("AWS::ECR::Repository", 1)
+    _assert_no_alb_resources(template)
+    _assert_no_fargate_task_definition(template)
+    _assert_no_fargate_service(template)
     assert len(template.to_json().get("Resources", {})) == 1
 
 
@@ -231,9 +638,89 @@ def test_backend_stack_with_ec2_deployment_and_dockerhub_registry() -> None:
 
     assert stack.vpc is None
     assert stack.ecs is None
+    assert stack.alb is None
+    assert stack.image_tag_parameter is None
+    assert stack.task_definition is None
+    assert stack.service is None
     assert stack.ecr is None
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::EC2::VPC", 0)
     template.resource_count_is("AWS::ECS::Cluster", 0)
     template.resource_count_is("AWS::ECR::Repository", 0)
+    _assert_no_alb_resources(template)
+    _assert_no_fargate_task_definition(template)
+    _assert_no_fargate_service(template)
     assert template.to_json().get("Resources", {}) == {}
+
+
+def test_backend_stack_propagates_custom_container_health_check_command() -> None:
+    custom_command = ["CMD-SHELL", "curl -f http://127.0.0.1:8080/livez || exit 1"]
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "backend": {
+                    "health_check_path": "/readyz",
+                    "health_check_command": custom_command,
+                    "health_check_interval": 60,
+                    "health_check_timeout": 10,
+                    "health_check_retries": 5,
+                    "health_check_start_period": 45,
+                },
+                "deployment": {
+                    "provider": "ecs",
+                    "ecs": {"container_port": 8080},
+                },
+            }
+        )
+    )
+    app = cdk.App()
+    stack = BackendStack(app, config=config)
+
+    template = Template.from_stack(stack)
+    _assert_alb_layout(template, target_port=8080, expected_security_groups=2)
+    _assert_fargate_task_definition(
+        template,
+        container_port=8080,
+        health_check_path="/readyz",
+        health_check_command=custom_command,
+        health_check_interval=60,
+        health_check_timeout=10,
+        health_check_retries=5,
+        health_check_start_period=45,
+    )
+    _assert_fargate_service(template, stack=stack, container_port=8080, with_alb=True)
+
+
+def test_backend_stack_propagates_custom_health_check_path_to_default_command() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "backend": {
+                    "health_check_path": "/readyz",
+                    "health_check_interval": 45,
+                    "health_check_timeout": 8,
+                    "health_check_retries": 4,
+                    "health_check_start_period": 60,
+                },
+                "deployment": {
+                    "provider": "ecs",
+                    "ecs": {"container_port": 8080},
+                },
+            }
+        )
+    )
+    app = cdk.App()
+    stack = BackendStack(app, config=config)
+
+    template = Template.from_stack(stack)
+    _assert_alb_layout(template, target_port=8080, expected_security_groups=2)
+    _assert_fargate_task_definition(
+        template,
+        container_port=8080,
+        health_check_path="/readyz",
+        health_check_interval=45,
+        health_check_timeout=8,
+        health_check_retries=4,
+        health_check_start_period=60,
+    )
+    _assert_fargate_service(template, stack=stack, container_port=8080, with_alb=True)
