@@ -6,27 +6,34 @@ import json
 
 import aws_cdk as cdk
 import pytest
+from aws_cdk import aws_ec2 as ec2
 from aws_cdk.assertions import Match, Template
 
-from aws_infrastructure_template.config import InfrastructureConfig
+from aws_infrastructure_template.config import (
+    CDK_DEFAULT_ACCOUNT_ENV,
+    CDK_DEFAULT_REGION_ENV,
+    ConfigValidationError,
+    InfrastructureConfig,
+)
 from aws_infrastructure_template.contracts import CONTRACT_VERSION
 from aws_infrastructure_template.providers.cdk.stacks import (
     BackendStack,
     BaseInfraStack,
     DatabaseStack,
     FrontendStack,
+    NetworkStack,
 )
 from tests.conftest import make_config_dict
 
 pytestmark = pytest.mark.synthesis
 
 
-def _assert_ecs_vpc_layout(template: Template) -> None:
+def _assert_shared_vpc_layout(template: Template, *, expected_nat_gateways: int = 1) -> None:
     template.resource_count_is("AWS::EC2::VPC", 1)
-    template.resource_count_is("AWS::EC2::Subnet", 4)
+    template.resource_count_is("AWS::EC2::Subnet", 6)
     template.resource_count_is("AWS::EC2::InternetGateway", 1)
     template.resource_count_is("AWS::EC2::VPCGatewayAttachment", 1)
-    template.resource_count_is("AWS::EC2::NatGateway", 1)
+    template.resource_count_is("AWS::EC2::NatGateway", expected_nat_gateways)
 
     resources = template.to_json().get("Resources", {})
     igw_ids = [
@@ -38,40 +45,15 @@ def _assert_ecs_vpc_layout(template: Template) -> None:
         logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::EC2::NatGateway"
     ]
     assert len(igw_ids) == 1
-    assert len(nat_ids) == 1
+    assert len(nat_ids) == expected_nat_gateways
     igw_ref = {"Ref": igw_ids[0]}
-    nat_ref = {"Ref": nat_ids[0]}
+    nat_refs = [{"Ref": nat_id} for nat_id in nat_ids]
 
     subnets = {
         logical_id: res
         for logical_id, res in resources.items()
         if res["Type"] == "AWS::EC2::Subnet"
     }
-    public_subnets = {
-        logical_id: res
-        for logical_id, res in subnets.items()
-        if res["Properties"].get("MapPublicIpOnLaunch") is True
-    }
-    private_subnets = {
-        logical_id: res
-        for logical_id, res in subnets.items()
-        if res["Properties"].get("MapPublicIpOnLaunch") is False
-    }
-    assert len(public_subnets) == 2
-    assert len(private_subnets) == 2
-
-    public_azs = {
-        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
-        for res in public_subnets.values()
-    }
-    private_azs = {
-        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
-        for res in private_subnets.values()
-    }
-    assert len(public_azs) == 2
-    assert len(private_azs) == 2
-    assert public_azs == private_azs
-
     subnet_to_route_table = {
         res["Properties"]["SubnetId"]["Ref"]: res["Properties"]["RouteTableId"]["Ref"]
         for res in resources.values()
@@ -83,27 +65,54 @@ def _assert_ecs_vpc_layout(template: Template) -> None:
             rt_id = res["Properties"]["RouteTableId"]["Ref"]
             routes_by_rt.setdefault(rt_id, []).append(res["Properties"])
 
-    for subnet_id in public_subnets:
+    public_subnets: dict[str, dict[str, object]] = {}
+    private_subnets: dict[str, dict[str, object]] = {}
+    isolated_subnets: dict[str, dict[str, object]] = {}
+    for subnet_id, res in subnets.items():
         rt_id = subnet_to_route_table[subnet_id]
         default_routes = [
             route
             for route in routes_by_rt.get(rt_id, [])
             if route.get("DestinationCidrBlock") == "0.0.0.0/0"
         ]
-        assert len(default_routes) == 1
-        assert default_routes[0].get("GatewayId") == igw_ref
-        assert "NatGatewayId" not in default_routes[0]
+        if res["Properties"].get("MapPublicIpOnLaunch") is True:
+            public_subnets[subnet_id] = res
+            assert len(default_routes) == 1
+            assert default_routes[0].get("GatewayId") == igw_ref
+            assert "NatGatewayId" not in default_routes[0]
+        elif default_routes:
+            private_subnets[subnet_id] = res
+            assert len(default_routes) == 1
+            assert default_routes[0].get("NatGatewayId") in nat_refs
+            assert "GatewayId" not in default_routes[0]
+        else:
+            isolated_subnets[subnet_id] = res
 
-    for subnet_id in private_subnets:
-        rt_id = subnet_to_route_table[subnet_id]
-        default_routes = [
-            route
-            for route in routes_by_rt.get(rt_id, [])
-            if route.get("DestinationCidrBlock") == "0.0.0.0/0"
-        ]
-        assert len(default_routes) == 1
-        assert default_routes[0].get("NatGatewayId") == nat_ref
-        assert "GatewayId" not in default_routes[0]
+    assert len(public_subnets) == 2
+    assert len(private_subnets) == 2
+    assert len(isolated_subnets) == 2
+
+    public_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in public_subnets.values()
+    }
+    private_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in private_subnets.values()
+    }
+    isolated_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in isolated_subnets.values()
+    }
+    assert len(public_azs) == 2
+    assert public_azs == private_azs == isolated_azs
+
+
+def _assert_no_vpc_resources(template: Template) -> None:
+    template.resource_count_is("AWS::EC2::VPC", 0)
+    template.resource_count_is("AWS::EC2::Subnet", 0)
+    template.resource_count_is("AWS::EC2::InternetGateway", 0)
+    template.resource_count_is("AWS::EC2::NatGateway", 0)
 
 
 def _assert_alb_layout(
@@ -268,26 +277,22 @@ def _assert_fargate_service(
         for logical_id, res in resources.items()
         if res["Type"] == "AWS::ECS::TaskDefinition"
     )
-    vpc_id = next(
-        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::EC2::VPC"
-    )
-    private_subnet_ids = {
-        logical_id
-        for logical_id, res in resources.items()
-        if res["Type"] == "AWS::EC2::Subnet"
-        and res["Properties"].get("MapPublicIpOnLaunch") is False
-    }
-    assert len(private_subnet_ids) == 2
 
-    service_sg_id = stack.get_logical_id(stack.service.security_group.node.default_child)
+    service_sg_id = stack.get_logical_id(
+        service_construct_or_none := stack.service.security_group.node.default_child
+    )
+    assert service_construct_or_none is not None
     service_sg_props = resources[service_sg_id]["Properties"]
-    assert service_sg_props["VpcId"] == {"Ref": vpc_id}
+    assert "Fn::ImportValue" in service_sg_props["VpcId"]
     assert "SecurityGroupIngress" not in service_sg_props
 
     service_res = next(res for res in resources.values() if res["Type"] == "AWS::ECS::Service")
     awsvpc_config = service_res["Properties"]["NetworkConfiguration"]["AwsvpcConfiguration"]
-    assert len(awsvpc_config["Subnets"]) == len(private_subnet_ids)
-    assert {subnet["Ref"] for subnet in awsvpc_config["Subnets"]} == private_subnet_ids
+    assert len(awsvpc_config["Subnets"]) == len(stack.vpc.private_subnets)
+    for subnet_ref in awsvpc_config["Subnets"]:
+        import_name = subnet_ref["Fn::ImportValue"]
+        assert "Private" in json.dumps(import_name)
+        assert "Isolated" not in json.dumps(import_name)
 
     if with_alb:
         assert stack.alb is not None
@@ -355,6 +360,7 @@ def _assert_no_fargate_service(template: Template) -> None:
 @pytest.mark.parametrize(
     ("stack_cls", "component"),
     [
+        (NetworkStack, "network"),
         (FrontendStack, "frontend"),
         (BackendStack, "backend"),
         (DatabaseStack, "database"),
@@ -366,7 +372,14 @@ def test_each_stack_synthesizes_independently_with_zero_resources(
     component: str,
 ) -> None:
     app = cdk.App()
-    stack = stack_cls(app, config=dev_config)
+    if stack_cls is BackendStack:
+        network = NetworkStack(app, config=dev_config)
+        stack: BaseInfraStack = BackendStack(app, config=dev_config, vpc=network.vpc)
+    elif stack_cls is DatabaseStack:
+        network = NetworkStack(app, config=dev_config)
+        stack = DatabaseStack(app, config=dev_config, vpc=network.vpc)
+    else:
+        stack = stack_cls(app, config=dev_config)
 
     assert stack.stack_name == f"sample-app-development-{component}"
     assert stack.account == "111111111111"
@@ -375,14 +388,17 @@ def test_each_stack_synthesizes_independently_with_zero_resources(
 
     template = Template.from_stack(stack)
     template_json = template.to_json()
-    if stack_cls is BackendStack:
+    if stack_cls is NetworkStack:
+        _assert_shared_vpc_layout(template)
+    elif stack_cls is BackendStack:
+        assert isinstance(stack, BackendStack)
         assert stack.alb is not None
         assert stack.image_tag_parameter is not None
         assert stack.task_definition is not None
         assert stack.service is not None
         template.resource_count_is("AWS::ECR::Repository", 1)
         template.resource_count_is("AWS::ECS::Cluster", 1)
-        _assert_ecs_vpc_layout(template)
+        _assert_no_vpc_resources(template)
         _assert_alb_layout(template, expected_security_groups=2)
         _assert_fargate_task_definition(template)
         _assert_fargate_service(template, stack=stack)
@@ -392,6 +408,60 @@ def test_each_stack_synthesizes_independently_with_zero_resources(
     assert metadata["component"] == component
     assert metadata["contract_version"] == CONTRACT_VERSION
     assert metadata["phase"] == "scaffold-zero-resources"
+
+
+def test_backend_stack_requires_shared_vpc_for_ecs(dev_config: InfrastructureConfig) -> None:
+    app = cdk.App()
+    with pytest.raises(ValueError, match="requires a shared vpc"):
+        BackendStack(app, config=dev_config)
+
+
+def test_database_stack_uses_shared_vpc_and_isolated_subnet_selection(
+    dev_config: InfrastructureConfig,
+) -> None:
+    app = cdk.App()
+    network = NetworkStack(app, config=dev_config)
+    db_stack = DatabaseStack(app, config=dev_config, vpc=network.vpc)
+
+    assert db_stack.vpc is network.vpc
+    assert db_stack.subnet_selection.subnet_type == ec2.SubnetType.PRIVATE_ISOLATED
+    assert Template.from_stack(db_stack).to_json().get("Resources", {}) == {}
+
+
+def test_stack_resolves_account_and_region_from_env_vars(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = make_config_dict()
+    data.pop("aws")
+    config = InfrastructureConfig.model_validate(data)
+
+    monkeypatch.setenv(CDK_DEFAULT_ACCOUNT_ENV, "444444444444")
+    monkeypatch.setenv(CDK_DEFAULT_REGION_ENV, "eu-west-2")
+
+    app = cdk.App()
+    stack = FrontendStack(app, config=config)
+
+    assert stack.account == "444444444444"
+    assert stack.region == "eu-west-2"
+    assert stack.config.aws.account_id == "444444444444"
+    assert stack.config.aws.region == "eu-west-2"
+
+
+def test_stack_raises_validation_error_when_aws_target_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = make_config_dict()
+    data.pop("aws")
+    config = InfrastructureConfig.model_validate(data)
+
+    monkeypatch.delenv(CDK_DEFAULT_ACCOUNT_ENV, raising=False)
+    monkeypatch.delenv(CDK_DEFAULT_REGION_ENV, raising=False)
+
+    app = cdk.App()
+    with pytest.raises(ConfigValidationError) as exc_info:
+        FrontendStack(app, config=config)
+    assert any("CDK_DEFAULT_ACCOUNT" in detail for detail in exc_info.value.details)
+    assert any("CDK_DEFAULT_REGION" in detail for detail in exc_info.value.details)
 
 
 def test_production_stack_enables_termination_protection_and_tags(
@@ -416,10 +486,11 @@ def test_backend_stack_with_ecr_registry() -> None:
         make_config_dict(overrides={"registry": {"provider": "ecr"}})
     )
     app = cdk.App()
-    stack = BackendStack(app, config=config)
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(app, config=config, vpc=network.vpc)
 
     assert stack.ecr is not None
-    assert stack.vpc is not None
+    assert stack.vpc is network.vpc
     assert stack.ecs is not None
     assert stack.alb is not None
     assert stack.image_tag_parameter is not None
@@ -428,7 +499,7 @@ def test_backend_stack_with_ecr_registry() -> None:
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::ECR::Repository", 1)
     template.resource_count_is("AWS::ECS::Cluster", 1)
-    _assert_ecs_vpc_layout(template)
+    _assert_no_vpc_resources(template)
     _assert_alb_layout(template, expected_security_groups=2)
     _assert_fargate_task_definition(template)
     _assert_fargate_service(template, stack=stack)
@@ -446,10 +517,11 @@ def test_backend_stack_with_dockerhub_registry() -> None:
         make_config_dict(overrides={"registry": {"provider": "dockerhub"}})
     )
     app = cdk.App()
-    stack = BackendStack(app, config=config)
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(app, config=config, vpc=network.vpc)
 
     assert stack.ecr is None
-    assert stack.vpc is not None
+    assert stack.vpc is network.vpc
     assert stack.ecs is not None
     assert stack.alb is not None
     assert stack.image_tag_parameter is None
@@ -458,7 +530,7 @@ def test_backend_stack_with_dockerhub_registry() -> None:
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::ECR::Repository", 0)
     template.resource_count_is("AWS::ECS::Cluster", 1)
-    _assert_ecs_vpc_layout(template)
+    _assert_no_vpc_resources(template)
     _assert_alb_layout(template)
     _assert_no_fargate_task_definition(template)
     _assert_no_fargate_service(template)
@@ -476,10 +548,11 @@ def test_backend_stack_with_ecs_ec2_launch_type() -> None:
         )
     )
     app = cdk.App()
-    stack = BackendStack(app, config=config)
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(app, config=config, vpc=network.vpc)
 
     assert stack.ecr is not None
-    assert stack.vpc is not None
+    assert stack.vpc is network.vpc
     assert stack.ecs is not None
     assert stack.alb is not None
     assert stack.image_tag_parameter is None
@@ -488,7 +561,7 @@ def test_backend_stack_with_ecs_ec2_launch_type() -> None:
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::ECR::Repository", 1)
     template.resource_count_is("AWS::ECS::Cluster", 1)
-    _assert_ecs_vpc_layout(template)
+    _assert_no_vpc_resources(template)
     _assert_alb_layout(template)
     _assert_no_fargate_task_definition(template)
     _assert_no_fargate_service(template)
@@ -499,10 +572,11 @@ def test_backend_stack_with_default_ecs_container_port() -> None:
     assert config.deployment.ecs.container_port == 8000
 
     app = cdk.App()
-    stack = BackendStack(app, config=config)
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(app, config=config, vpc=network.vpc)
 
     assert stack.ecr is not None
-    assert stack.vpc is not None
+    assert stack.vpc is network.vpc
     assert stack.ecs is not None
     assert stack.alb is not None
     assert stack.image_tag_parameter is not None
@@ -511,7 +585,7 @@ def test_backend_stack_with_default_ecs_container_port() -> None:
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::ECR::Repository", 1)
     template.resource_count_is("AWS::ECS::Cluster", 1)
-    _assert_ecs_vpc_layout(template)
+    _assert_no_vpc_resources(template)
     _assert_alb_layout(template, target_port=8000, expected_security_groups=2)
     _assert_fargate_task_definition(template, container_port=8000)
     _assert_fargate_service(template, stack=stack, container_port=8000, with_alb=True)
@@ -529,10 +603,11 @@ def test_backend_stack_with_custom_ecs_container_port() -> None:
         )
     )
     app = cdk.App()
-    stack = BackendStack(app, config=config)
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(app, config=config, vpc=network.vpc)
 
     assert stack.ecr is not None
-    assert stack.vpc is not None
+    assert stack.vpc is network.vpc
     assert stack.ecs is not None
     assert stack.alb is not None
     assert stack.image_tag_parameter is not None
@@ -541,7 +616,7 @@ def test_backend_stack_with_custom_ecs_container_port() -> None:
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::ECR::Repository", 1)
     template.resource_count_is("AWS::ECS::Cluster", 1)
-    _assert_ecs_vpc_layout(template)
+    _assert_no_vpc_resources(template)
     _assert_alb_layout(template, target_port=8080, expected_security_groups=2)
     _assert_fargate_task_definition(template, container_port=8080)
     _assert_fargate_service(template, stack=stack, container_port=8080, with_alb=True)
@@ -559,10 +634,11 @@ def test_backend_stack_with_ecs_and_alb_enabled() -> None:
         )
     )
     app = cdk.App()
-    stack = BackendStack(app, config=config)
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(app, config=config, vpc=network.vpc)
 
     assert stack.ecr is not None
-    assert stack.vpc is not None
+    assert stack.vpc is network.vpc
     assert stack.ecs is not None
     assert stack.alb is not None
     assert stack.image_tag_parameter is not None
@@ -571,7 +647,7 @@ def test_backend_stack_with_ecs_and_alb_enabled() -> None:
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::ECR::Repository", 1)
     template.resource_count_is("AWS::ECS::Cluster", 1)
-    _assert_ecs_vpc_layout(template)
+    _assert_no_vpc_resources(template)
     _assert_alb_layout(template, expected_security_groups=2)
     _assert_fargate_task_definition(template)
     _assert_fargate_service(template, stack=stack, container_port=8000, with_alb=True)
@@ -589,10 +665,11 @@ def test_backend_stack_with_ecs_and_alb_disabled() -> None:
         )
     )
     app = cdk.App()
-    stack = BackendStack(app, config=config)
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(app, config=config, vpc=network.vpc)
 
     assert stack.ecr is not None
-    assert stack.vpc is not None
+    assert stack.vpc is network.vpc
     assert stack.ecs is not None
     assert stack.alb is None
     assert stack.image_tag_parameter is not None
@@ -601,7 +678,7 @@ def test_backend_stack_with_ecs_and_alb_disabled() -> None:
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::ECR::Repository", 1)
     template.resource_count_is("AWS::ECS::Cluster", 1)
-    _assert_ecs_vpc_layout(template)
+    _assert_no_vpc_resources(template)
     _assert_no_alb_resources(template, expected_security_groups=1)
     _assert_fargate_task_definition(template)
     _assert_fargate_service(template, stack=stack, container_port=8000, with_alb=False)
@@ -684,7 +761,8 @@ def test_backend_stack_propagates_custom_container_health_check_command() -> Non
         )
     )
     app = cdk.App()
-    stack = BackendStack(app, config=config)
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(app, config=config, vpc=network.vpc)
 
     template = Template.from_stack(stack)
     _assert_alb_layout(template, target_port=8080, expected_security_groups=2)
@@ -720,7 +798,8 @@ def test_backend_stack_propagates_custom_health_check_path_to_default_command() 
         )
     )
     app = cdk.App()
-    stack = BackendStack(app, config=config)
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(app, config=config, vpc=network.vpc)
 
     template = Template.from_stack(stack)
     _assert_alb_layout(template, target_port=8080, expected_security_groups=2)
@@ -761,7 +840,8 @@ def test_backend_stack_propagates_deployment_circuit_breaker_settings(
         )
     )
     app = cdk.App()
-    stack = BackendStack(app, config=config)
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(app, config=config, vpc=network.vpc)
 
     template = Template.from_stack(stack)
     _assert_alb_layout(template, expected_security_groups=2)

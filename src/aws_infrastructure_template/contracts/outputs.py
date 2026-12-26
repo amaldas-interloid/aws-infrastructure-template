@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict
 
+from aws_infrastructure_template.config.loader import resolve_aws_target
 from aws_infrastructure_template.config.schema import (
     EnvironmentName,
     IacProviderName,
@@ -12,6 +13,7 @@ from aws_infrastructure_template.config.schema import (
 from aws_infrastructure_template.contracts.naming import (
     ALL_COMPONENTS,
     ComponentName,
+    requires_shared_network,
     stack_description,
     stack_id,
     standard_tags,
@@ -22,6 +24,7 @@ from aws_infrastructure_template.contracts.version import (
 )
 
 _PLANNED_OUTPUT_KEYS: dict[ComponentName, tuple[str, ...]] = {
+    "network": ("vpc_id",),
     "frontend": ("frontend_url", "distribution_id"),
     "backend": ("backend_url", "service_name"),
     "database": ("database_endpoint", "secret_arn"),
@@ -60,7 +63,9 @@ class DeploymentManifest(BaseModel):
 
 def build_manifest(config: InfrastructureConfig) -> DeploymentManifest:
     """Build the canonical DeploymentManifest from a validated configuration."""
+    account_id, region = resolve_aws_target(config.aws, source="DeploymentManifest")
     enabled_map: dict[ComponentName, bool] = {
+        "network": requires_shared_network(config),
         "frontend": config.frontend.enabled,
         "backend": config.backend.enabled,
         "database": config.database.enabled,
@@ -76,8 +81,8 @@ def build_manifest(config: InfrastructureConfig) -> DeploymentManifest:
             component=component,
             stack_name=stack_id(config.project, config.environment, component),
             enabled=is_enabled,
-            account_id=config.aws.account_id,
-            region=config.aws.region,
+            account_id=account_id,
+            region=region,
             description=stack_description(
                 config.project,
                 config.environment,
@@ -92,8 +97,8 @@ def build_manifest(config: InfrastructureConfig) -> DeploymentManifest:
         project=config.project,
         environment=config.environment,
         iac_provider=config.iac_provider,
-        aws_account_id=config.aws.account_id,
-        aws_region=config.aws.region,
+        aws_account_id=account_id,
+        aws_region=region,
         stacks=tuple(descriptors),
         tags=standard_tags(config),
     )

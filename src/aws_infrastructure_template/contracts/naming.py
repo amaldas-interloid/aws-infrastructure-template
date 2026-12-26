@@ -7,8 +7,8 @@ from typing import Literal
 from aws_infrastructure_template.config.schema import InfrastructureConfig
 from aws_infrastructure_template.contracts.version import CONTRACT_VERSION
 
-ComponentName = Literal["frontend", "backend", "database"]
-ALL_COMPONENTS: tuple[ComponentName, ...] = ("frontend", "backend", "database")
+ComponentName = Literal["network", "frontend", "backend", "database"]
+ALL_COMPONENTS: tuple[ComponentName, ...] = ("network", "frontend", "backend", "database")
 
 RESERVED_TAG_KEYS = frozenset(
     {"ManagedBy", "Project", "Environment", "IacProvider", "ContractVersion"}
@@ -30,9 +30,18 @@ def stack_description(
     return f"{project} ({environment}) {component} scaffold managed by {iac_provider}."
 
 
+def requires_shared_network(config: InfrastructureConfig) -> bool:
+    """Return True when any enabled stack consumes the shared VPC."""
+    return (config.backend.enabled and config.deployment.provider == "ecs") or (
+        config.database.enabled
+    )
+
+
 def enabled_components(config: InfrastructureConfig) -> tuple[ComponentName, ...]:
     """Return the ordered tuple of enabled infrastructure components."""
     active: list[ComponentName] = []
+    if requires_shared_network(config):
+        active.append("network")
     if config.frontend.enabled:
         active.append("frontend")
     if config.backend.enabled:

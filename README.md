@@ -33,18 +33,24 @@ pip install -e ".[cdk,dev]"
 
 ## Usage (Offline Only)
 
+Environment configs omit hardcoded account IDs and regions. Supply `CDK_DEFAULT_ACCOUNT` and `CDK_DEFAULT_REGION` in CI/CD or use an AWS CLI profile with CDK locally (CDK populates both variables from the selected profile).
+
 Validate an environment configuration:
 
 ```bash
-aws-infra-template validate config/environments/development.yaml
-aws-infra-template validate config/environments/staging.yaml
-aws-infra-template validate config/environments/production.yaml
+CDK_DEFAULT_ACCOUNT=111111111111 CDK_DEFAULT_REGION=us-east-1 \
+  aws-infra-template validate config/environments/development.yaml
+CDK_DEFAULT_ACCOUNT=222222222222 CDK_DEFAULT_REGION=us-east-1 \
+  aws-infra-template validate config/environments/staging.yaml
+CDK_DEFAULT_ACCOUNT=333333333333 CDK_DEFAULT_REGION=us-east-1 \
+  aws-infra-template validate config/environments/production.yaml
 ```
 
 Emit the versioned deployment manifest:
 
 ```bash
-aws-infra-template describe config/environments/production.yaml
+CDK_DEFAULT_ACCOUNT=333333333333 CDK_DEFAULT_REGION=us-east-1 \
+  aws-infra-template describe config/environments/production.yaml
 ```
 
 Export the canonical JSON Schema:
@@ -53,12 +59,18 @@ Export the canonical JSON Schema:
 aws-infra-template export-schema --output config/schemas/infrastructure-config.v1.schema.json
 ```
 
-Synthesize locally using dummy account IDs (does **not** touch AWS):
+Synthesize locally using environment variables (does **not** touch AWS):
 
 ```bash
-cdk synth -c env=development
-cdk synth -c env=staging
-cdk synth -c env=production
+CDK_DEFAULT_ACCOUNT=111111111111 CDK_DEFAULT_REGION=us-east-1 cdk synth -c env=development
+CDK_DEFAULT_ACCOUNT=222222222222 CDK_DEFAULT_REGION=us-east-1 cdk synth -c env=staging
+CDK_DEFAULT_ACCOUNT=333333333333 CDK_DEFAULT_REGION=us-east-1 cdk synth -c env=production
+```
+
+Or locally with an AWS CLI profile (CDK resolves the profile's account and configured region into `CDK_DEFAULT_ACCOUNT` and `CDK_DEFAULT_REGION`):
+
+```bash
+cdk synth -c env=development --profile my-dev-profile
 ```
 
 ## Testing & Static Checks
@@ -74,4 +86,4 @@ mypy src
 
 - No billable or non-billable AWS resources are defined or generated.
 - Do not run `cdk bootstrap`, `cdk deploy`, `cdk destroy`, or any AWS API commands.
-- Production configurations use dummy account ID `333333333333` strictly for local validation and synthesis tests.
+- Environment YAML files do not hardcode AWS account IDs or regions; tests supply dummy values via `CDK_DEFAULT_ACCOUNT` and `CDK_DEFAULT_REGION`.

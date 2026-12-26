@@ -9,7 +9,7 @@ import pytest
 from aws_cdk import aws_ecs as ecs
 from aws_cdk.assertions import Match, Template
 
-from aws_infrastructure_template.config import EcrConfig, InfrastructureConfig
+from aws_infrastructure_template.config import EcrConfig, InfrastructureConfig, NetworkConfig
 from aws_infrastructure_template.providers.cdk.constructs import (
     AlbConstruct,
     BackendConstruct,
@@ -162,7 +162,7 @@ def test_ecs_cluster_construct_creates_single_cluster_only() -> None:
     assert len(resources) == len(vpc_only_resources) + 1
 
 
-def test_vpc_construct_creates_two_az_public_and_private_vpc() -> None:
+def test_vpc_construct_creates_three_tier_vpc_with_defaults() -> None:
     app = cdk.App()
     stack = cdk.Stack(app, "TestVpcConstructStack")
     construct = VpcConstruct(stack, "Vpc")
@@ -170,17 +170,18 @@ def test_vpc_construct_creates_two_az_public_and_private_vpc() -> None:
     assert construct.vpc is not None
     assert len(construct.vpc.public_subnets) == 2
     assert len(construct.vpc.private_subnets) == 2
-    assert len(construct.vpc.isolated_subnets) == 0
+    assert len(construct.vpc.isolated_subnets) == 2
 
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::EC2::VPC", 1)
-    template.resource_count_is("AWS::EC2::Subnet", 4)
+    template.resource_count_is("AWS::EC2::Subnet", 6)
     template.resource_count_is("AWS::EC2::InternetGateway", 1)
     template.resource_count_is("AWS::EC2::VPCGatewayAttachment", 1)
     template.resource_count_is("AWS::EC2::NatGateway", 1)
     template.resource_count_is("AWS::ECS::Service", 0)
     template.resource_count_is("AWS::ElasticLoadBalancingV2::LoadBalancer", 0)
     template.resource_count_is("AWS::EC2::SecurityGroup", 0)
+    template.has_resource_properties("AWS::EC2::VPC", {"CidrBlock": "10.0.0.0/16"})
 
     resources = template.to_json().get("Resources", {})
 
@@ -197,35 +198,6 @@ def test_vpc_construct_creates_two_az_public_and_private_vpc() -> None:
     igw_ref = {"Ref": igw_ids[0]}
     nat_ref = {"Ref": nat_ids[0]}
 
-    subnets = {
-        logical_id: res
-        for logical_id, res in resources.items()
-        if res["Type"] == "AWS::EC2::Subnet"
-    }
-    public_subnets = {
-        logical_id: res
-        for logical_id, res in subnets.items()
-        if res["Properties"].get("MapPublicIpOnLaunch") is True
-    }
-    private_subnets = {
-        logical_id: res
-        for logical_id, res in subnets.items()
-        if res["Properties"].get("MapPublicIpOnLaunch") is False
-    }
-    assert len(public_subnets) == 2
-    assert len(private_subnets) == 2
-    public_azs = {
-        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
-        for res in public_subnets.values()
-    }
-    private_azs = {
-        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
-        for res in private_subnets.values()
-    }
-    assert len(public_azs) == 2
-    assert len(private_azs) == 2
-    assert public_azs == private_azs
-
     subnet_to_route_table = {
         res["Properties"]["SubnetId"]["Ref"]: res["Properties"]["RouteTableId"]["Ref"]
         for res in resources.values()
@@ -236,6 +208,56 @@ def test_vpc_construct_creates_two_az_public_and_private_vpc() -> None:
         if res["Type"] == "AWS::EC2::Route":
             rt_id = res["Properties"]["RouteTableId"]["Ref"]
             routes_by_rt.setdefault(rt_id, []).append(res["Properties"])
+
+    subnets = {
+        logical_id: res
+        for logical_id, res in resources.items()
+        if res["Type"] == "AWS::EC2::Subnet"
+    }
+    public_subnets = {
+        logical_id: res
+        for logical_id, res in subnets.items()
+        if res["Properties"].get("MapPublicIpOnLaunch") is True
+    }
+    non_public_subnets = {
+        logical_id: res
+        for logical_id, res in subnets.items()
+        if res["Properties"].get("MapPublicIpOnLaunch") is False
+    }
+    private_subnets: dict[str, dict[str, object]] = {}
+    isolated_subnets: dict[str, dict[str, object]] = {}
+    for subnet_id, res in non_public_subnets.items():
+        rt_id = subnet_to_route_table[subnet_id]
+        default_routes = [
+            route
+            for route in routes_by_rt.get(rt_id, [])
+            if route.get("DestinationCidrBlock") == "0.0.0.0/0"
+        ]
+        if default_routes:
+            private_subnets[subnet_id] = res
+            assert len(default_routes) == 1
+            assert default_routes[0].get("NatGatewayId") == nat_ref
+            assert "GatewayId" not in default_routes[0]
+        else:
+            isolated_subnets[subnet_id] = res
+
+    assert len(public_subnets) == 2
+    assert len(private_subnets) == 2
+    assert len(isolated_subnets) == 2
+    public_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in public_subnets.values()
+    }
+    private_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in private_subnets.values()
+    }
+    isolated_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in isolated_subnets.values()
+    }
+    assert len(public_azs) == 2
+    assert public_azs == private_azs == isolated_azs
 
     for subnet_id in public_subnets:
         rt_id = subnet_to_route_table[subnet_id]
@@ -248,16 +270,40 @@ def test_vpc_construct_creates_two_az_public_and_private_vpc() -> None:
         assert default_routes[0].get("GatewayId") == igw_ref
         assert "NatGatewayId" not in default_routes[0]
 
-    for subnet_id in private_subnets:
-        rt_id = subnet_to_route_table[subnet_id]
-        default_routes = [
-            route
-            for route in routes_by_rt.get(rt_id, [])
-            if route.get("DestinationCidrBlock") == "0.0.0.0/0"
-        ]
-        assert len(default_routes) == 1
-        assert default_routes[0].get("NatGatewayId") == nat_ref
-        assert "GatewayId" not in default_routes[0]
+
+def test_vpc_construct_applies_custom_network_config() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(
+        app,
+        "TestVpcConstructCustomStack",
+        env=cdk.Environment(account="111111111111", region="us-east-1"),
+    )
+    network_config = NetworkConfig(
+        cidr="10.42.0.0/20",
+        availability_zones=["us-east-1a", "us-east-1b"],
+        public_subnet_cidr_mask=26,
+        private_subnet_cidr_mask=25,
+        isolated_subnet_cidr_mask=25,
+        nat_gateways=2,
+    )
+    construct = VpcConstruct(stack, "Vpc", config=network_config)
+
+    assert len(construct.vpc.public_subnets) == 2
+    assert len(construct.vpc.private_subnets) == 2
+    assert len(construct.vpc.isolated_subnets) == 2
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::EC2::VPC", 1)
+    template.resource_count_is("AWS::EC2::Subnet", 6)
+    template.resource_count_is("AWS::EC2::NatGateway", 2)
+    template.has_resource_properties("AWS::EC2::VPC", {"CidrBlock": "10.42.0.0/20"})
+    assert {subnet.availability_zone for subnet in construct.vpc.public_subnets} == {
+        "us-east-1a",
+        "us-east-1b",
+    }
+    assert all(subnet.ipv4_cidr_block.endswith("/26") for subnet in construct.vpc.public_subnets)
+    assert all(subnet.ipv4_cidr_block.endswith("/25") for subnet in construct.vpc.private_subnets)
+    assert all(subnet.ipv4_cidr_block.endswith("/25") for subnet in construct.vpc.isolated_subnets)
 
 
 def test_alb_construct_creates_internet_facing_alb_with_defaults() -> None:
@@ -738,12 +784,16 @@ def test_ecs_fargate_service_construct_with_alb_defaults() -> None:
         if res["Type"] == "AWS::ElasticLoadBalancingV2::TargetGroup"
     )
     private_subnet_ids = {
-        logical_id
-        for logical_id, res in resources.items()
-        if res["Type"] == "AWS::EC2::Subnet"
-        and res["Properties"].get("MapPublicIpOnLaunch") is False
+        stack.get_logical_id(subnet.node.default_child)
+        for subnet in vpc_construct.vpc.private_subnets
+    }
+    isolated_subnet_ids = {
+        stack.get_logical_id(subnet.node.default_child)
+        for subnet in vpc_construct.vpc.isolated_subnets
     }
     assert len(private_subnet_ids) == 2
+    assert len(isolated_subnet_ids) == 2
+    assert private_subnet_ids.isdisjoint(isolated_subnet_ids)
 
     service_sg_id = stack.get_logical_id(service_construct.security_group.node.default_child)
     alb_sg_id = stack.get_logical_id(alb_construct.security_group.node.default_child)
@@ -896,10 +946,8 @@ def test_ecs_fargate_service_construct_without_alb_and_custom_desired_count() ->
         logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::EC2::VPC"
     )
     private_subnet_ids = {
-        logical_id
-        for logical_id, res in resources.items()
-        if res["Type"] == "AWS::EC2::Subnet"
-        and res["Properties"].get("MapPublicIpOnLaunch") is False
+        stack.get_logical_id(subnet.node.default_child)
+        for subnet in vpc_construct.vpc.private_subnets
     }
     assert len(private_subnet_ids) == 2
 

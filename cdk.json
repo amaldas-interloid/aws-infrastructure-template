@@ -23,7 +23,7 @@
     ],
     "@aws-cdk/core:validateSnapshotRemovalPolicy": true
   },
-  "requireApproval": "never",
+  "requireApproval": "broadening",
   "versionReporting": false,
   "pathMetadata": false,
   "assetMetadata": false,

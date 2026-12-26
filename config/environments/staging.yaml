@@ -3,10 +3,17 @@ project: sample-app
 environment: staging
 iac_provider: cdk
 
-aws:
-  # Dummy account ID strictly for offline validation and CDK synthesis tests.
-  account_id: "222222222222"
-  region: us-east-1
+network:
+  cidr: 10.0.0.0/16
+  max_azs: 2
+  public_subnet_cidr_mask: 24
+  private_subnet_cidr_mask: 24
+  isolated_subnet_cidr_mask: 24
+  nat_gateways: 1
+
+# Target AWS account and region are resolved dynamically from CDK_DEFAULT_ACCOUNT
+# and CDK_DEFAULT_REGION (populated by CDK from the selected AWS CLI profile or CI/CD).
+# Add an explicit `aws:` block with `account_id` and/or `region` only to override them.
 
 frontend:
   enabled: true
@@ -26,8 +33,15 @@ backend:
 
 database:
   enabled: true
+  provider: rds
   engine: postgres
   engine_version: "16"
+  instance_class: db.t4g.small
+  allocated_storage_gib: 20
+  max_allocated_storage_gib: 100
+  storage_type: gp3
+  database_name: appdb
+  port: 5432
   backup_retention_days: 7
   deletion_protection: false
   encryption_at_rest: true

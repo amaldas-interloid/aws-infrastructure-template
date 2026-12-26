@@ -38,6 +38,7 @@ providers/cdk/    providers/terraform/
 This initial implementation builds the complete packaging, validation, contract, construct, stack, and synthesis pipeline **without creating any AWS resources**:
 
 - Every CDK construct records `scaffold_intent` metadata only.
+- Shared VPC networking lives in `NetworkStack` (owning `PUBLIC`, `PRIVATE_WITH_EGRESS`, and `PRIVATE_ISOLATED` subnets), with one-way acyclic dependencies from `BackendStack` and `DatabaseStack`.
 - Every CDK stack sets environment bindings, governance tags, termination protection (`production` only), and stack metadata only.
 - CloudFormation templates synthesized in this phase contain **no `Resources` entries** (verified explicitly by automated synthesis tests).
-- All synthesis uses dummy account IDs (`111111111111`, `222222222222`, `333333333333`) and requires no AWS credentials or network calls.
+- Environment YAML files omit hardcoded account IDs and regions; synthesis resolves them from explicit `aws:` overrides or `CDK_DEFAULT_ACCOUNT` / `CDK_DEFAULT_REGION` (tests supply dummy values and require no AWS credentials or network calls).

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Annotated, Literal
 
@@ -13,12 +14,30 @@ RegistryProviderName = Literal["ecr", "dockerhub"]
 EcrImageTagMutability = Literal["IMMUTABLE", "MUTABLE"]
 FrontendFramework = Literal["react", "nextjs", "static", "vue"]
 BackendRuntime = Literal["fastapi", "python", "container"]
-DatabaseEngine = Literal["postgres", "mysql", "dynamodb"]
+DatabaseProviderName = Literal["rds"]
+DatabaseEngine = Literal["postgres", "mysql"]
+DatabaseStorageType = Literal["gp2", "gp3", "io1", "io2"]
+
+_DEFAULT_DB_PORTS: dict[DatabaseEngine, int] = {
+    "postgres": 5432,
+    "mysql": 3306,
+}
+_RDS_STORAGE_MIN_GIB: dict[DatabaseStorageType, int] = {
+    "gp2": 20,
+    "gp3": 20,
+    "io1": 100,
+    "io2": 100,
+}
+_RDS_STORAGE_MAX_GIB = 65_536
 
 _ACCOUNT_ID_RE = re.compile(r"^\d{12}$")
 _AWS_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+$")
+_AWS_AZ_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d+[a-z]$")
 _PROJECT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}[a-z0-9]$")
 _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+_RDS_INSTANCE_CLASS_RE = re.compile(r"^db\.[a-z][a-z0-9-]*\.[a-z0-9]+$")
+_POSTGRES_DB_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,62}$")
+_MYSQL_DB_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,63}$")
 _TAG_KEY_RE = re.compile(r"^[A-Za-z0-9 _.:/=+\-@]{1,128}$")
 _RESERVED_TAG_KEYS = frozenset(
     {"ManagedBy", "Project", "Environment", "IacProvider", "ContractVersion"}
@@ -35,28 +54,127 @@ class _StrictModel(BaseModel):
 
 
 class AwsTargetConfig(_StrictModel):
-    """Target AWS account and region metadata (no live AWS access performed)."""
+    """Target AWS account and region overrides (defaults resolve from CDK environment)."""
 
-    account_id: str = Field(
-        description="12-digit AWS account ID (dummy IDs permitted for local synthesis).",
+    account_id: str | None = Field(
+        default=None,
+        description=(
+            "Optional explicit 12-digit AWS account ID override. "
+            "When omitted, resolved from CDK_DEFAULT_ACCOUNT."
+        ),
     )
-    region: str = Field(
-        description="Target AWS region name (for example, us-east-1).",
+    region: str | None = Field(
+        default=None,
+        description=(
+            "Optional explicit AWS region override (for example, us-east-1). "
+            "When omitted, resolved from CDK_DEFAULT_REGION."
+        ),
     )
 
     @field_validator("account_id")
     @classmethod
-    def _validate_account_id(cls, value: str) -> str:
+    def _validate_account_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         if not _ACCOUNT_ID_RE.match(value):
             raise ValueError("account_id must be a 12-digit numeric string.")
         return value
 
     @field_validator("region")
     @classmethod
-    def _validate_region(cls, value: str) -> str:
+    def _validate_region(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         if not _AWS_REGION_RE.match(value):
             raise ValueError(f"Invalid AWS region format: {value!r}.")
         return value
+
+
+class NetworkConfig(_StrictModel):
+    """Shared VPC networking configuration."""
+
+    cidr: str = Field(
+        default="10.0.0.0/16",
+        description="IPv4 CIDR block for the shared VPC (prefix /16 to /28).",
+    )
+    max_azs: int = Field(
+        default=2,
+        ge=1,
+        le=6,
+        description="Maximum number of availability zones when availability_zones is omitted.",
+    )
+    availability_zones: list[Annotated[str, Field(min_length=1)]] | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Optional explicit AWS availability zone names (for example, "
+            "['us-east-1a', 'us-east-1b']). Overrides max_azs when provided."
+        ),
+    )
+    public_subnet_cidr_mask: int = Field(default=24, ge=16, le=28)
+    private_subnet_cidr_mask: int = Field(default=24, ge=16, le=28)
+    isolated_subnet_cidr_mask: int = Field(default=24, ge=16, le=28)
+    nat_gateways: int = Field(default=1, ge=0, le=6)
+
+    @field_validator("cidr")
+    @classmethod
+    def _validate_cidr(cls, value: str) -> str:
+        try:
+            network = ipaddress.IPv4Network(value, strict=True)
+        except ValueError as exc:
+            raise ValueError(f"Invalid IPv4 VPC CIDR block: {value!r}.") from exc
+        if not (16 <= network.prefixlen <= 28):
+            raise ValueError(
+                f"VPC CIDR prefix length must be between /16 and /28; got /{network.prefixlen}."
+            )
+        return str(network)
+
+    @field_validator("availability_zones")
+    @classmethod
+    def _validate_availability_zones(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        seen: set[str] = set()
+        for az in value:
+            if not _AWS_AZ_RE.match(az):
+                raise ValueError(f"Invalid AWS availability zone name: {az!r}.")
+            if az in seen:
+                raise ValueError(f"Duplicate availability zone in availability_zones: {az!r}.")
+            seen.add(az)
+        return value
+
+    @model_validator(mode="after")
+    def _validate_network_capacity(self) -> NetworkConfig:
+        az_count = (
+            len(self.availability_zones) if self.availability_zones is not None else self.max_azs
+        )
+        if self.nat_gateways > az_count:
+            raise ValueError(
+                f"network.nat_gateways ({self.nat_gateways}) cannot exceed "
+                f"the configured availability zone count ({az_count})."
+            )
+
+        vpc_network = ipaddress.IPv4Network(self.cidr, strict=True)
+        masks = (
+            ("public_subnet_cidr_mask", self.public_subnet_cidr_mask),
+            ("private_subnet_cidr_mask", self.private_subnet_cidr_mask),
+            ("isolated_subnet_cidr_mask", self.isolated_subnet_cidr_mask),
+        )
+        required_addresses = 0
+        for field_name, mask in masks:
+            if mask <= vpc_network.prefixlen:
+                raise ValueError(
+                    f"network.{field_name} (/{mask}) must be larger than the VPC "
+                    f"CIDR prefix (/{vpc_network.prefixlen})."
+                )
+            required_addresses += az_count * (2 ** (32 - mask))
+
+        if required_addresses > vpc_network.num_addresses:
+            raise ValueError(
+                f"VPC CIDR {self.cidr} ({vpc_network.num_addresses} addresses) cannot fit "
+                f"{az_count} AZ(s) x 3 subnet tiers ({required_addresses} addresses required)."
+            )
+        return self
 
 
 class FrontendConfig(_StrictModel):
@@ -103,13 +221,72 @@ class BackendConfig(_StrictModel):
 
 class DatabaseConfig(_StrictModel):
     enabled: bool = True
+    provider: DatabaseProviderName = "rds"
     engine: DatabaseEngine = "postgres"
     engine_version: str = Field(default="16", min_length=1, max_length=20)
+    instance_class: str = Field(default="db.t4g.micro", min_length=1, max_length=64)
+    allocated_storage_gib: int = Field(default=20, ge=20, le=_RDS_STORAGE_MAX_GIB)
+    max_allocated_storage_gib: int | None = Field(default=100, ge=20, le=_RDS_STORAGE_MAX_GIB)
+    storage_type: DatabaseStorageType = "gp3"
+    database_name: str = Field(default="appdb", min_length=1, max_length=64)
+    port: int = Field(
+        default=5432,
+        ge=1,
+        le=65535,
+        description=(
+            "Database listener port. Defaults to 5432 for postgres and 3306 for mysql when omitted."
+        ),
+    )
     backup_retention_days: int = Field(default=1, ge=0, le=35)
     deletion_protection: bool = False
     encryption_at_rest: bool = True
     multi_az: bool = False
     publicly_accessible: bool = False
+
+    @field_validator("instance_class")
+    @classmethod
+    def _validate_instance_class(cls, value: str) -> str:
+        if not _RDS_INSTANCE_CLASS_RE.match(value):
+            raise ValueError(
+                f"Invalid RDS instance_class: {value!r}. "
+                "Expected format like 'db.t4g.micro' or 'db.r6g.large'."
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _validate_rds_constraints(self) -> DatabaseConfig:
+        if "port" not in self.model_fields_set:
+            object.__setattr__(self, "port", _DEFAULT_DB_PORTS[self.engine])
+
+        min_storage_gib = _RDS_STORAGE_MIN_GIB[self.storage_type]
+        if self.allocated_storage_gib < min_storage_gib:
+            raise ValueError(
+                f"database.allocated_storage_gib must be >= {min_storage_gib} "
+                f"for storage_type {self.storage_type!r}."
+            )
+
+        if (
+            self.max_allocated_storage_gib is not None
+            and self.max_allocated_storage_gib < self.allocated_storage_gib
+        ):
+            raise ValueError(
+                "database.max_allocated_storage_gib must be greater than or equal to "
+                "allocated_storage_gib."
+            )
+
+        if self.engine == "postgres" and not _POSTGRES_DB_NAME_RE.match(self.database_name):
+            raise ValueError(
+                f"Invalid PostgreSQL database_name: {self.database_name!r}. "
+                "Must be 1-63 characters, start with a letter, and contain only "
+                "letters, digits, or underscores."
+            )
+        if self.engine == "mysql" and not _MYSQL_DB_NAME_RE.match(self.database_name):
+            raise ValueError(
+                f"Invalid MySQL database_name: {self.database_name!r}. "
+                "Must be 1-64 characters, start with a letter, and contain only "
+                "alphanumeric characters."
+            )
+        return self
 
 
 class EcsConfig(_StrictModel):
@@ -153,7 +330,8 @@ class InfrastructureConfig(_StrictModel):
     )
     environment: EnvironmentName
     iac_provider: IacProviderName = "cdk"
-    aws: AwsTargetConfig
+    aws: AwsTargetConfig = Field(default_factory=AwsTargetConfig)
+    network: NetworkConfig = Field(default_factory=NetworkConfig)
     frontend: FrontendConfig = Field(default_factory=FrontendConfig)
     backend: BackendConfig = Field(default_factory=BackendConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)

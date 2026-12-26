@@ -2,23 +2,35 @@
   "$defs": {
     "AwsTargetConfig": {
       "additionalProperties": false,
-      "description": "Target AWS account and region metadata (no live AWS access performed).",
+      "description": "Target AWS account and region overrides (defaults resolve from CDK environment).",
       "properties": {
         "account_id": {
-          "description": "12-digit AWS account ID (dummy IDs permitted for local synthesis).",
-          "title": "Account Id",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional explicit 12-digit AWS account ID override. When omitted, resolved from CDK_DEFAULT_ACCOUNT.",
+          "title": "Account Id"
         },
         "region": {
-          "description": "Target AWS region name (for example, us-east-1).",
-          "title": "Region",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional explicit AWS region override (for example, us-east-1). When omitted, resolved from CDK_DEFAULT_REGION.",
+          "title": "Region"
         }
       },
-      "required": [
-        "account_id",
-        "region"
-      ],
       "title": "AwsTargetConfig",
       "type": "object"
     },
@@ -124,12 +136,26 @@
     "DatabaseConfig": {
       "additionalProperties": false,
       "properties": {
+        "allocated_storage_gib": {
+          "default": 20,
+          "maximum": 65536,
+          "minimum": 20,
+          "title": "Allocated Storage Gib",
+          "type": "integer"
+        },
         "backup_retention_days": {
           "default": 1,
           "maximum": 35,
           "minimum": 0,
           "title": "Backup Retention Days",
           "type": "integer"
+        },
+        "database_name": {
+          "default": "appdb",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Database Name",
+          "type": "string"
         },
         "deletion_protection": {
           "default": false,
@@ -150,8 +176,7 @@
           "default": "postgres",
           "enum": [
             "postgres",
-            "mysql",
-            "dynamodb"
+            "mysql"
           ],
           "title": "Engine",
           "type": "string"
@@ -163,15 +188,61 @@
           "title": "Engine Version",
           "type": "string"
         },
+        "instance_class": {
+          "default": "db.t4g.micro",
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Instance Class",
+          "type": "string"
+        },
+        "max_allocated_storage_gib": {
+          "anyOf": [
+            {
+              "maximum": 65536,
+              "minimum": 20,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 100,
+          "title": "Max Allocated Storage Gib"
+        },
         "multi_az": {
           "default": false,
           "title": "Multi Az",
           "type": "boolean"
         },
+        "port": {
+          "default": 5432,
+          "description": "Database listener port. Defaults to 5432 for postgres and 3306 for mysql when omitted.",
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "provider": {
+          "const": "rds",
+          "default": "rds",
+          "title": "Provider",
+          "type": "string"
+        },
         "publicly_accessible": {
           "default": false,
           "title": "Publicly Accessible",
           "type": "boolean"
+        },
+        "storage_type": {
+          "default": "gp3",
+          "enum": [
+            "gp2",
+            "gp3",
+            "io1",
+            "io2"
+          ],
+          "title": "Storage Type",
+          "type": "string"
         }
       },
       "title": "DatabaseConfig",
@@ -300,6 +371,74 @@
       "title": "FrontendConfig",
       "type": "object"
     },
+    "NetworkConfig": {
+      "additionalProperties": false,
+      "description": "Shared VPC networking configuration.",
+      "properties": {
+        "availability_zones": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional explicit AWS availability zone names (for example, ['us-east-1a', 'us-east-1b']). Overrides max_azs when provided.",
+          "title": "Availability Zones"
+        },
+        "cidr": {
+          "default": "10.0.0.0/16",
+          "description": "IPv4 CIDR block for the shared VPC (prefix /16 to /28).",
+          "title": "Cidr",
+          "type": "string"
+        },
+        "isolated_subnet_cidr_mask": {
+          "default": 24,
+          "maximum": 28,
+          "minimum": 16,
+          "title": "Isolated Subnet Cidr Mask",
+          "type": "integer"
+        },
+        "max_azs": {
+          "default": 2,
+          "description": "Maximum number of availability zones when availability_zones is omitted.",
+          "maximum": 6,
+          "minimum": 1,
+          "title": "Max Azs",
+          "type": "integer"
+        },
+        "nat_gateways": {
+          "default": 1,
+          "maximum": 6,
+          "minimum": 0,
+          "title": "Nat Gateways",
+          "type": "integer"
+        },
+        "private_subnet_cidr_mask": {
+          "default": 24,
+          "maximum": 28,
+          "minimum": 16,
+          "title": "Private Subnet Cidr Mask",
+          "type": "integer"
+        },
+        "public_subnet_cidr_mask": {
+          "default": 24,
+          "maximum": 28,
+          "minimum": 16,
+          "title": "Public Subnet Cidr Mask",
+          "type": "integer"
+        }
+      },
+      "title": "NetworkConfig",
+      "type": "object"
+    },
     "RegistryConfig": {
       "additionalProperties": false,
       "properties": {
@@ -358,6 +497,9 @@
       "title": "Iac Provider",
       "type": "string"
     },
+    "network": {
+      "$ref": "#/$defs/NetworkConfig"
+    },
     "project": {
       "description": "Lowercase kebab-case project identifier (3-32 characters).",
       "title": "Project",
@@ -382,8 +524,7 @@
   },
   "required": [
     "project",
-    "environment",
-    "aws"
+    "environment"
   ],
   "title": "InfrastructureConfig",
   "type": "object"

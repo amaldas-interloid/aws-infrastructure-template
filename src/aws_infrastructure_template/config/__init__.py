@@ -1,14 +1,20 @@
 from aws_infrastructure_template.config.exporter import export_json_schema, write_json_schema
 from aws_infrastructure_template.config.loader import (
+    CDK_DEFAULT_ACCOUNT_ENV,
+    CDK_DEFAULT_REGION_ENV,
     ConfigLoadError,
     ConfigValidationError,
     load_config,
     parse_config_mapping,
+    resolve_aws_target,
 )
 from aws_infrastructure_template.config.schema import (
     AwsTargetConfig,
     BackendConfig,
     DatabaseConfig,
+    DatabaseEngine,
+    DatabaseProviderName,
+    DatabaseStorageType,
     DeploymentConfig,
     DeploymentProviderName,
     EcrConfig,
@@ -19,16 +25,22 @@ from aws_infrastructure_template.config.schema import (
     FrontendConfig,
     IacProviderName,
     InfrastructureConfig,
+    NetworkConfig,
     RegistryConfig,
     RegistryProviderName,
 )
 
 __all__ = [
+    "CDK_DEFAULT_ACCOUNT_ENV",
+    "CDK_DEFAULT_REGION_ENV",
     "AwsTargetConfig",
     "BackendConfig",
     "ConfigLoadError",
     "ConfigValidationError",
     "DatabaseConfig",
+    "DatabaseEngine",
+    "DatabaseProviderName",
+    "DatabaseStorageType",
     "DeploymentConfig",
     "DeploymentProviderName",
     "EcrConfig",
@@ -39,10 +51,12 @@ __all__ = [
     "FrontendConfig",
     "IacProviderName",
     "InfrastructureConfig",
+    "NetworkConfig",
     "RegistryConfig",
     "RegistryProviderName",
     "export_json_schema",
     "load_config",
     "parse_config_mapping",
+    "resolve_aws_target",
     "write_json_schema",
 ]

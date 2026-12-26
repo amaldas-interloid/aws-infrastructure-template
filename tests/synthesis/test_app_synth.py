@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 from aws_cdk.assertions import Template
 
-from aws_infrastructure_template.config import InfrastructureConfig, load_config
+from aws_infrastructure_template.config import (
+    CDK_DEFAULT_ACCOUNT_ENV,
+    CDK_DEFAULT_REGION_ENV,
+    InfrastructureConfig,
+    load_config,
+)
 from aws_infrastructure_template.contracts import InfraProvider
 from aws_infrastructure_template.providers.cdk import CdkProvider, build_app
 from tests.conftest import ENVIRONMENTS_DIR, make_config_dict
@@ -16,12 +21,18 @@ from tests.conftest import ENVIRONMENTS_DIR, make_config_dict
 pytestmark = pytest.mark.synthesis
 
 
-def _assert_ecs_vpc_layout(template: Template) -> None:
+def _assert_shared_vpc_layout(
+    template: Template,
+    *,
+    expected_cidr: str = "10.0.0.0/16",
+    expected_nat_gateways: int = 1,
+) -> None:
     template.resource_count_is("AWS::EC2::VPC", 1)
-    template.resource_count_is("AWS::EC2::Subnet", 4)
+    template.resource_count_is("AWS::EC2::Subnet", 6)
     template.resource_count_is("AWS::EC2::InternetGateway", 1)
     template.resource_count_is("AWS::EC2::VPCGatewayAttachment", 1)
-    template.resource_count_is("AWS::EC2::NatGateway", 1)
+    template.resource_count_is("AWS::EC2::NatGateway", expected_nat_gateways)
+    template.has_resource_properties("AWS::EC2::VPC", {"CidrBlock": expected_cidr})
 
     resources = template.to_json().get("Resources", {})
     igw_ids = [
@@ -33,40 +44,15 @@ def _assert_ecs_vpc_layout(template: Template) -> None:
         logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::EC2::NatGateway"
     ]
     assert len(igw_ids) == 1
-    assert len(nat_ids) == 1
+    assert len(nat_ids) == expected_nat_gateways
     igw_ref = {"Ref": igw_ids[0]}
-    nat_ref = {"Ref": nat_ids[0]}
+    nat_refs = [{"Ref": nat_id} for nat_id in nat_ids]
 
     subnets = {
         logical_id: res
         for logical_id, res in resources.items()
         if res["Type"] == "AWS::EC2::Subnet"
     }
-    public_subnets = {
-        logical_id: res
-        for logical_id, res in subnets.items()
-        if res["Properties"].get("MapPublicIpOnLaunch") is True
-    }
-    private_subnets = {
-        logical_id: res
-        for logical_id, res in subnets.items()
-        if res["Properties"].get("MapPublicIpOnLaunch") is False
-    }
-    assert len(public_subnets) == 2
-    assert len(private_subnets) == 2
-
-    public_azs = {
-        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
-        for res in public_subnets.values()
-    }
-    private_azs = {
-        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
-        for res in private_subnets.values()
-    }
-    assert len(public_azs) == 2
-    assert len(private_azs) == 2
-    assert public_azs == private_azs
-
     subnet_to_route_table = {
         res["Properties"]["SubnetId"]["Ref"]: res["Properties"]["RouteTableId"]["Ref"]
         for res in resources.values()
@@ -78,27 +64,54 @@ def _assert_ecs_vpc_layout(template: Template) -> None:
             rt_id = res["Properties"]["RouteTableId"]["Ref"]
             routes_by_rt.setdefault(rt_id, []).append(res["Properties"])
 
-    for subnet_id in public_subnets:
+    public_subnets: dict[str, dict[str, object]] = {}
+    private_subnets: dict[str, dict[str, object]] = {}
+    isolated_subnets: dict[str, dict[str, object]] = {}
+    for subnet_id, res in subnets.items():
         rt_id = subnet_to_route_table[subnet_id]
         default_routes = [
             route
             for route in routes_by_rt.get(rt_id, [])
             if route.get("DestinationCidrBlock") == "0.0.0.0/0"
         ]
-        assert len(default_routes) == 1
-        assert default_routes[0].get("GatewayId") == igw_ref
-        assert "NatGatewayId" not in default_routes[0]
+        if res["Properties"].get("MapPublicIpOnLaunch") is True:
+            public_subnets[subnet_id] = res
+            assert len(default_routes) == 1
+            assert default_routes[0].get("GatewayId") == igw_ref
+            assert "NatGatewayId" not in default_routes[0]
+        elif default_routes:
+            private_subnets[subnet_id] = res
+            assert len(default_routes) == 1
+            assert default_routes[0].get("NatGatewayId") in nat_refs
+            assert "GatewayId" not in default_routes[0]
+        else:
+            isolated_subnets[subnet_id] = res
 
-    for subnet_id in private_subnets:
-        rt_id = subnet_to_route_table[subnet_id]
-        default_routes = [
-            route
-            for route in routes_by_rt.get(rt_id, [])
-            if route.get("DestinationCidrBlock") == "0.0.0.0/0"
-        ]
-        assert len(default_routes) == 1
-        assert default_routes[0].get("NatGatewayId") == nat_ref
-        assert "GatewayId" not in default_routes[0]
+    assert len(public_subnets) == 2
+    assert len(private_subnets) == 2
+    assert len(isolated_subnets) == 2
+
+    public_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in public_subnets.values()
+    }
+    private_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in private_subnets.values()
+    }
+    isolated_azs = {
+        json.dumps(res["Properties"]["AvailabilityZone"], sort_keys=True)
+        for res in isolated_subnets.values()
+    }
+    assert len(public_azs) == 2
+    assert public_azs == private_azs == isolated_azs
+
+
+def _assert_no_vpc_resources(template: Template) -> None:
+    template.resource_count_is("AWS::EC2::VPC", 0)
+    template.resource_count_is("AWS::EC2::Subnet", 0)
+    template.resource_count_is("AWS::EC2::InternetGateway", 0)
+    template.resource_count_is("AWS::EC2::NatGateway", 0)
 
 
 def _assert_alb_layout(template: Template, *, expected_security_groups: int = 1) -> None:
@@ -137,19 +150,33 @@ def _assert_no_alb_resources(template: Template, *, expected_security_groups: in
     template.resource_count_is("AWS::EC2::SecurityGroup", expected_security_groups)
 
 
+def _total_vpc_count(assembly: object) -> int:
+    count = 0
+    for artifact in assembly.stacks:  # type: ignore[attr-defined]
+        for res in artifact.template.get("Resources", {}).values():
+            if res.get("Type") == "AWS::EC2::VPC":
+                count += 1
+    return count
+
+
 @pytest.mark.parametrize(
-    ("env_name", "expected_account"),
+    ("env_name", "expected_account", "expected_region", "expected_nat_gateways"),
     [
-        ("development", "111111111111"),
-        ("staging", "222222222222"),
-        ("production", "333333333333"),
+        ("development", "111111111111", "us-east-1", 1),
+        ("staging", "222222222222", "eu-west-1", 1),
+        ("production", "333333333333", "ap-south-1", 2),
     ],
 )
-def test_environment_assembly_synthesizes_zero_aws_resources(
+def test_environment_assembly_shares_single_vpc_across_stacks(
     env_name: str,
     expected_account: str,
+    expected_region: str,
+    expected_nat_gateways: int,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv(CDK_DEFAULT_ACCOUNT_ENV, expected_account)
+    monkeypatch.setenv(CDK_DEFAULT_REGION_ENV, expected_region)
     config = load_config(ENVIRONMENTS_DIR / f"{env_name}.yaml")
     outdir = tmp_path / f"cdk-out-{env_name}"
     app = build_app(config, outdir=str(outdir))
@@ -157,6 +184,7 @@ def test_environment_assembly_synthesizes_zero_aws_resources(
 
     expected_stacks = sorted(
         [
+            f"sample-app-{env_name}-network",
             f"sample-app-{env_name}-frontend",
             f"sample-app-{env_name}-backend",
             f"sample-app-{env_name}-database",
@@ -164,16 +192,29 @@ def test_environment_assembly_synthesizes_zero_aws_resources(
     )
     stack_artifacts = assembly.stacks
     assert sorted(stack.id for stack in stack_artifacts) == expected_stacks
+    assert _total_vpc_count(assembly) == 1
+
+    network_node = app.node.find_child(f"sample-app-{env_name}-network")
+    backend_node = app.node.find_child(f"sample-app-{env_name}-backend")
+    database_node = app.node.find_child(f"sample-app-{env_name}-database")
+    assert backend_node.vpc is network_node.vpc  # type: ignore[attr-defined]
+    assert database_node.vpc is network_node.vpc  # type: ignore[attr-defined]
+    assert network_node in backend_node.dependencies  # type: ignore[attr-defined]
+    assert network_node in database_node.dependencies  # type: ignore[attr-defined]
+    assert backend_node not in network_node.dependencies  # type: ignore[attr-defined]
+    assert database_node not in network_node.dependencies  # type: ignore[attr-defined]
 
     for artifact in stack_artifacts:
         assert artifact.environment.account == expected_account
-        assert artifact.environment.region == "us-east-1"
+        assert artifact.environment.region == expected_region
         template = Template.from_json(artifact.template)
-        if artifact.id == f"sample-app-{env_name}-backend":
+        if artifact.id == f"sample-app-{env_name}-network":
+            _assert_shared_vpc_layout(template, expected_nat_gateways=expected_nat_gateways)
+        elif artifact.id == f"sample-app-{env_name}-backend":
+            _assert_no_vpc_resources(template)
             template.resource_count_is("AWS::ECR::Repository", 1)
             template.resource_count_is("AWS::ECS::Cluster", 1)
             template.resource_count_is("AWS::ECS::Service", 1)
-            _assert_ecs_vpc_layout(template)
             _assert_alb_layout(template, expected_security_groups=2)
             template.has_resource_properties(
                 "AWS::ECR::Repository",
@@ -183,6 +224,7 @@ def test_environment_assembly_synthesizes_zero_aws_resources(
                 },
             )
         else:
+            _assert_no_vpc_resources(template)
             assert artifact.template.get("Resources", {}) == {}, (
                 f"Stack {artifact.id} unexpectedly generated AWS resources: "
                 f"{artifact.template.get('Resources')}"
@@ -200,12 +242,18 @@ def test_only_enabled_components_produce_stacks(tmp_path: Path) -> None:
     )
     app = build_app(config, outdir=str(tmp_path / "backend-only"))
     assembly = app.synth()
-    assert [stack.id for stack in assembly.stacks] == ["sample-app-development-backend"]
-    backend_template = Template.from_json(assembly.stacks[0].template)
+    assert sorted(stack.id for stack in assembly.stacks) == [
+        "sample-app-development-backend",
+        "sample-app-development-network",
+    ]
+    assert _total_vpc_count(assembly) == 1
+    templates = {stack.id: Template.from_json(stack.template) for stack in assembly.stacks}
+    _assert_shared_vpc_layout(templates["sample-app-development-network"])
+    backend_template = templates["sample-app-development-backend"]
+    _assert_no_vpc_resources(backend_template)
     backend_template.resource_count_is("AWS::ECR::Repository", 1)
     backend_template.resource_count_is("AWS::ECS::Cluster", 1)
     backend_template.resource_count_is("AWS::ECS::Service", 1)
-    _assert_ecs_vpc_layout(backend_template)
     _assert_alb_layout(backend_template, expected_security_groups=2)
     backend_template.has_resource_properties(
         "AWS::ECR::Repository",
@@ -225,23 +273,27 @@ def test_full_app_synthesis_with_dockerhub_creates_no_ecr_repository(tmp_path: P
 
     expected_stacks = sorted(
         [
+            "sample-app-development-network",
             "sample-app-development-frontend",
             "sample-app-development-backend",
             "sample-app-development-database",
         ]
     )
     assert sorted(stack.id for stack in assembly.stacks) == expected_stacks
+    assert _total_vpc_count(assembly) == 1
 
     for artifact in assembly.stacks:
         template = Template.from_json(artifact.template)
         template.resource_count_is("AWS::ECR::Repository", 0)
-        if artifact.id == "sample-app-development-backend":
+        if artifact.id == "sample-app-development-network":
+            _assert_shared_vpc_layout(template)
+        elif artifact.id == "sample-app-development-backend":
+            _assert_no_vpc_resources(template)
             template.resource_count_is("AWS::ECS::Cluster", 1)
-            _assert_ecs_vpc_layout(template)
             _assert_alb_layout(template)
         else:
             template.resource_count_is("AWS::ECS::Cluster", 0)
-            template.resource_count_is("AWS::EC2::VPC", 0)
+            _assert_no_vpc_resources(template)
             _assert_no_alb_resources(template)
             assert artifact.template.get("Resources", {}) == {}, (
                 f"Stack {artifact.id} unexpectedly generated AWS resources: "
@@ -267,22 +319,27 @@ def test_full_app_synthesis_with_ecs_alb_disabled_creates_no_alb_resources(
 
     expected_stacks = sorted(
         [
+            "sample-app-development-network",
             "sample-app-development-frontend",
             "sample-app-development-backend",
             "sample-app-development-database",
         ]
     )
     assert sorted(stack.id for stack in assembly.stacks) == expected_stacks
+    assert _total_vpc_count(assembly) == 1
 
     for artifact in assembly.stacks:
         template = Template.from_json(artifact.template)
-        if artifact.id == "sample-app-development-backend":
+        if artifact.id == "sample-app-development-network":
+            _assert_shared_vpc_layout(template)
+        elif artifact.id == "sample-app-development-backend":
+            _assert_no_vpc_resources(template)
             template.resource_count_is("AWS::ECR::Repository", 1)
             template.resource_count_is("AWS::ECS::Cluster", 1)
             template.resource_count_is("AWS::ECS::Service", 1)
-            _assert_ecs_vpc_layout(template)
             _assert_no_alb_resources(template, expected_security_groups=1)
         else:
+            _assert_no_vpc_resources(template)
             _assert_no_alb_resources(template)
             assert artifact.template.get("Resources", {}) == {}, (
                 f"Stack {artifact.id} unexpectedly generated AWS resources: "
@@ -301,32 +358,34 @@ def test_full_app_synthesis_with_ec2_deployment_creates_no_ecs_or_alb_resources(
 
     expected_stacks = sorted(
         [
+            "sample-app-development-network",
             "sample-app-development-frontend",
             "sample-app-development-backend",
             "sample-app-development-database",
         ]
     )
     assert sorted(stack.id for stack in assembly.stacks) == expected_stacks
+    assert _total_vpc_count(assembly) == 1
 
     for artifact in assembly.stacks:
         template = Template.from_json(artifact.template)
-        template.resource_count_is("AWS::EC2::VPC", 0)
-        template.resource_count_is("AWS::EC2::Subnet", 0)
-        template.resource_count_is("AWS::EC2::InternetGateway", 0)
-        template.resource_count_is("AWS::EC2::NatGateway", 0)
         template.resource_count_is("AWS::ECS::Cluster", 0)
         _assert_no_alb_resources(template)
-        if artifact.id == "sample-app-development-backend":
+        if artifact.id == "sample-app-development-network":
+            _assert_shared_vpc_layout(template)
+        elif artifact.id == "sample-app-development-backend":
+            _assert_no_vpc_resources(template)
             template.resource_count_is("AWS::ECR::Repository", 1)
             assert len(artifact.template.get("Resources", {})) == 1
         else:
+            _assert_no_vpc_resources(template)
             assert artifact.template.get("Resources", {}) == {}, (
                 f"Stack {artifact.id} unexpectedly generated AWS resources: "
                 f"{artifact.template.get('Resources')}"
             )
 
 
-def test_full_app_synthesis_with_ec2_and_dockerhub_creates_no_aws_resources(
+def test_full_app_synthesis_with_ec2_and_dockerhub_without_db_creates_no_aws_resources(
     tmp_path: Path,
 ) -> None:
     config = InfrastructureConfig.model_validate(
@@ -334,6 +393,7 @@ def test_full_app_synthesis_with_ec2_and_dockerhub_creates_no_aws_resources(
             overrides={
                 "deployment": {"provider": "ec2"},
                 "registry": {"provider": "dockerhub"},
+                "database": {"enabled": False},
             }
         )
     )
@@ -344,17 +404,14 @@ def test_full_app_synthesis_with_ec2_and_dockerhub_creates_no_aws_resources(
         [
             "sample-app-development-frontend",
             "sample-app-development-backend",
-            "sample-app-development-database",
         ]
     )
     assert sorted(stack.id for stack in assembly.stacks) == expected_stacks
+    assert _total_vpc_count(assembly) == 0
 
     for artifact in assembly.stacks:
         template = Template.from_json(artifact.template)
-        template.resource_count_is("AWS::EC2::VPC", 0)
-        template.resource_count_is("AWS::EC2::Subnet", 0)
-        template.resource_count_is("AWS::EC2::InternetGateway", 0)
-        template.resource_count_is("AWS::EC2::NatGateway", 0)
+        _assert_no_vpc_resources(template)
         template.resource_count_is("AWS::ECS::Cluster", 0)
         template.resource_count_is("AWS::ECR::Repository", 0)
         _assert_no_alb_resources(template)

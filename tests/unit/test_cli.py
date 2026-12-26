@@ -8,11 +8,18 @@ from pathlib import Path
 import pytest
 
 from aws_infrastructure_template.cli import main
+from aws_infrastructure_template.config import CDK_DEFAULT_ACCOUNT_ENV, CDK_DEFAULT_REGION_ENV
 from aws_infrastructure_template.contracts import CONTRACT_VERSION
 from tests.conftest import ENVIRONMENTS_DIR
 
 
-def test_cli_validate_succeeds_for_valid_config(capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_validate_succeeds_for_valid_config(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(CDK_DEFAULT_ACCOUNT_ENV, "111111111111")
+    monkeypatch.setenv(CDK_DEFAULT_REGION_ENV, "us-east-1")
+
     exit_code = main(["validate", str(ENVIRONMENTS_DIR / "development.yaml")])
     captured = capsys.readouterr()
 
@@ -21,6 +28,23 @@ def test_cli_validate_succeeds_for_valid_config(capsys: pytest.CaptureFixture[st
     assert payload["valid"] is True
     assert payload["contract_version"] == CONTRACT_VERSION
     assert payload["environment"] == "development"
+
+
+def test_cli_validate_fails_cleanly_when_aws_env_missing(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(CDK_DEFAULT_ACCOUNT_ENV, raising=False)
+    monkeypatch.delenv(CDK_DEFAULT_REGION_ENV, raising=False)
+
+    exit_code = main(["validate", str(ENVIRONMENTS_DIR / "development.yaml")])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    payload = json.loads(captured.err)
+    assert payload["valid"] is False
+    assert any("CDK_DEFAULT_ACCOUNT" in detail for detail in payload["details"])
+    assert any("CDK_DEFAULT_REGION" in detail for detail in payload["details"])
 
 
 def test_cli_validate_fails_cleanly_for_missing_file(
@@ -36,7 +60,13 @@ def test_cli_validate_fails_cleanly_for_missing_file(
     assert "not found" in payload["error"]
 
 
-def test_cli_describe_emits_manifest(capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_describe_emits_manifest(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(CDK_DEFAULT_ACCOUNT_ENV, "333333333333")
+    monkeypatch.setenv(CDK_DEFAULT_REGION_ENV, "eu-west-1")
+
     exit_code = main(["describe", str(ENVIRONMENTS_DIR / "production.yaml")])
     captured = capsys.readouterr()
 
@@ -44,8 +74,9 @@ def test_cli_describe_emits_manifest(capsys: pytest.CaptureFixture[str]) -> None
     manifest = json.loads(captured.out)
     assert manifest["contract_version"] == CONTRACT_VERSION
     assert manifest["environment"] == "production"
-    assert len(manifest["stacks"]) == 3
+    assert len(manifest["stacks"]) == 4
     assert manifest["aws_account_id"] == "333333333333"
+    assert manifest["aws_region"] == "eu-west-1"
 
 
 def test_cli_export_schema_writes_file(

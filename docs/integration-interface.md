@@ -30,8 +30,8 @@ All CLI commands operate **offline** with zero AWS API calls and return structur
 - `contract_version` (`"1.0.0"`)
 - `schema_version` (`"1.0"`)
 - `project`, `environment`, `iac_provider`
-- `aws_account_id`, `aws_region`
-- `stacks`: ordered descriptors for `frontend`, `backend`, `database`, each containing:
+- `aws_account_id`, `aws_region` (resolved from explicit `aws:` overrides or `CDK_DEFAULT_ACCOUNT` / `CDK_DEFAULT_REGION`; `validate` and `describe` exit `1` if either cannot be resolved)
+- `stacks`: ordered descriptors for `network`, `frontend`, `backend`, `database`, each containing:
   - `component`, `stack_name` (`<project>-<environment>-<component>`), `enabled`
   - `account_id`, `region`, `description`, `planned_outputs`
 - `tags`: merged user tags plus immutable governance tags

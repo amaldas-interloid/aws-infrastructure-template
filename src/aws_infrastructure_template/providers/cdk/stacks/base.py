@@ -5,7 +5,8 @@ from __future__ import annotations
 import aws_cdk as cdk
 from constructs import Construct
 
-from aws_infrastructure_template.config.schema import InfrastructureConfig
+from aws_infrastructure_template.config.loader import resolve_aws_target
+from aws_infrastructure_template.config.schema import AwsTargetConfig, InfrastructureConfig
 from aws_infrastructure_template.contracts.naming import (
     ComponentName,
     stack_description,
@@ -29,25 +30,33 @@ class BaseInfraStack(cdk.Stack):
         component: ComponentName,
     ) -> None:
         full_stack_id = stack_id(config.project, config.environment, component)
-        tags = standard_tags(config)
+        account_id, region = resolve_aws_target(config.aws, source=f"stack {full_stack_id}")
+        resolved_config = (
+            config
+            if config.aws.account_id == account_id and config.aws.region == region
+            else config.model_copy(
+                update={"aws": AwsTargetConfig(account_id=account_id, region=region)}
+            )
+        )
+        tags = standard_tags(resolved_config)
         super().__init__(
             scope,
             full_stack_id,
             env=cdk.Environment(
-                account=config.aws.account_id,
-                region=config.aws.region,
+                account=account_id,
+                region=region,
             ),
             description=stack_description(
-                config.project,
-                config.environment,
+                resolved_config.project,
+                resolved_config.environment,
                 component,
-                config.iac_provider,
+                resolved_config.iac_provider,
             ),
             tags=tags,
-            termination_protection=(config.environment == "production"),
+            termination_protection=(resolved_config.environment == "production"),
             synthesizer=cdk.DefaultStackSynthesizer(generate_bootstrap_version_rule=False),
         )
-        self.config = config
+        self.config = resolved_config
         self.component = component
 
         self.template_options.metadata = {

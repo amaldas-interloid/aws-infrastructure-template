@@ -5,11 +5,13 @@ from __future__ import annotations
 import aws_cdk as cdk
 
 from aws_infrastructure_template.config.schema import InfrastructureConfig
+from aws_infrastructure_template.contracts.naming import requires_shared_network
 from aws_infrastructure_template.providers.cdk.provider import validate_cdk_config
 from aws_infrastructure_template.providers.cdk.stacks import (
     BackendStack,
     DatabaseStack,
     FrontendStack,
+    NetworkStack,
 )
 
 
@@ -23,13 +25,27 @@ def build_app(
 
     cdk_app = cdk.App(outdir=outdir) if app is None else app
 
+    network_stack: NetworkStack | None = None
+    if requires_shared_network(config):
+        network_stack = NetworkStack(cdk_app, config=config)
+
     if config.frontend.enabled:
         FrontendStack(cdk_app, config=config)
 
     if config.backend.enabled:
-        BackendStack(cdk_app, config=config)
+        backend_vpc = (
+            network_stack.vpc
+            if network_stack is not None and config.deployment.provider == "ecs"
+            else None
+        )
+        backend_stack = BackendStack(cdk_app, config=config, vpc=backend_vpc)
+        if network_stack is not None and backend_vpc is not None:
+            backend_stack.add_dependency(network_stack)
 
     if config.database.enabled:
-        DatabaseStack(cdk_app, config=config)
+        database_vpc = network_stack.vpc if network_stack is not None else None
+        database_stack = DatabaseStack(cdk_app, config=config, vpc=database_vpc)
+        if network_stack is not None and database_vpc is not None:
+            database_stack.add_dependency(network_stack)
 
     return cdk_app
