@@ -90,6 +90,12 @@ class BackendStack(BaseInfraStack):
                     container_port=config.deployment.ecs.container_port,
                     alb_security_group=self.alb.security_group if self.alb is not None else None,
                     target_group=self.alb.target_group if self.alb is not None else None,
+                    deployment_circuit_breaker_enabled=(
+                        config.deployment.ecs.deployment_circuit_breaker_enabled
+                    ),
+                    deployment_circuit_breaker_rollback=(
+                        config.deployment.ecs.deployment_circuit_breaker_rollback
+                    ),
                 )
             else:
                 self.image_tag_parameter = None

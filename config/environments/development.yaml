@@ -4,9 +4,8 @@ environment: development
 iac_provider: cdk
 
 aws:
-  # Dummy account ID strictly for offline validation and CDK synthesis tests.
-  account_id: "111111111111"
-  region: us-east-1
+  account_id: "651846062444"
+  region: ap-south-1
 
 frontend:
   enabled: true

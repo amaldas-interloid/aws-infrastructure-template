@@ -21,6 +21,8 @@ class EcsFargateServiceConstruct(Construct):
         alb_security_group: ec2.ISecurityGroup | None = None,
         target_group: elbv2.IApplicationTargetGroup | None = None,
         desired_count: int = 1,
+        deployment_circuit_breaker_enabled: bool = True,
+        deployment_circuit_breaker_rollback: bool = True,
     ) -> None:
         super().__init__(scope, construct_id)
 
@@ -47,6 +49,10 @@ class EcsFargateServiceConstruct(Construct):
             vpc_subnets=ec2.SubnetSelection(subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS),
             assign_public_ip=False,
             security_groups=[self.security_group],
+            circuit_breaker=ecs.DeploymentCircuitBreaker(
+                enable=deployment_circuit_breaker_enabled,
+                rollback=deployment_circuit_breaker_rollback,
+            ),
         )
 
         if target_group is not None:

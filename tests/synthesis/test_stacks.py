@@ -249,6 +249,8 @@ def _assert_fargate_service(
     stack: BackendStack,
     container_port: int = 8000,
     with_alb: bool = True,
+    deployment_circuit_breaker_enabled: bool = True,
+    deployment_circuit_breaker_rollback: bool = True,
 ) -> None:
     assert stack.vpc is not None
     assert stack.ecs is not None
@@ -334,6 +336,14 @@ def _assert_fargate_service(
                 }
             },
             "LoadBalancers": expected_load_balancers,
+            "DeploymentConfiguration": Match.object_like(
+                {
+                    "DeploymentCircuitBreaker": {
+                        "Enable": deployment_circuit_breaker_enabled,
+                        "Rollback": deployment_circuit_breaker_rollback,
+                    }
+                }
+            ),
         },
     )
 
@@ -724,3 +734,41 @@ def test_backend_stack_propagates_custom_health_check_path_to_default_command() 
         health_check_start_period=60,
     )
     _assert_fargate_service(template, stack=stack, container_port=8080, with_alb=True)
+
+
+@pytest.mark.parametrize(
+    ("enabled", "rollback"),
+    [
+        (True, False),
+        (False, False),
+    ],
+)
+def test_backend_stack_propagates_deployment_circuit_breaker_settings(
+    enabled: bool,
+    rollback: bool,
+) -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "deployment": {
+                    "provider": "ecs",
+                    "ecs": {
+                        "deployment_circuit_breaker_enabled": enabled,
+                        "deployment_circuit_breaker_rollback": rollback,
+                    },
+                }
+            }
+        )
+    )
+    app = cdk.App()
+    stack = BackendStack(app, config=config)
+
+    template = Template.from_stack(stack)
+    _assert_alb_layout(template, expected_security_groups=2)
+    _assert_fargate_task_definition(template)
+    _assert_fargate_service(
+        template,
+        stack=stack,
+        deployment_circuit_breaker_enabled=enabled,
+        deployment_circuit_breaker_rollback=rollback,
+    )

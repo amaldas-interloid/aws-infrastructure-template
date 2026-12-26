@@ -798,6 +798,14 @@ def test_ecs_fargate_service_construct_with_alb_defaults() -> None:
                     "TargetGroupArn": {"Ref": target_group_id},
                 }
             ],
+            "DeploymentConfiguration": Match.object_like(
+                {
+                    "DeploymentCircuitBreaker": {
+                        "Enable": True,
+                        "Rollback": True,
+                    }
+                }
+            ),
         },
     )
 
@@ -918,6 +926,67 @@ def test_ecs_fargate_service_construct_without_alb_and_custom_desired_count() ->
                     "SecurityGroups": [{"Fn::GetAtt": [service_sg_id, "GroupId"]}],
                 }
             },
+            "LoadBalancers": Match.absent(),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("enabled", "rollback"),
+    [
+        (True, False),
+        (False, False),
+    ],
+)
+def test_ecs_fargate_service_construct_custom_deployment_circuit_breaker(
+    enabled: bool,
+    rollback: bool,
+) -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, f"TestEcsFargateServiceCircuitBreaker{enabled}{rollback}Stack")
+    vpc_construct = VpcConstruct(stack, "Vpc")
+    cluster_construct = EcsClusterConstruct(stack, "Cluster", vpc=vpc_construct.vpc)
+    ecr_construct = EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+    task_def_construct = EcsFargateTaskDefinitionConstruct(
+        stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="v1.0.0",
+        container_port=8000,
+    )
+    service_construct = EcsFargateServiceConstruct(
+        stack,
+        "Service",
+        cluster=cluster_construct.cluster,
+        task_definition=task_def_construct.task_definition,
+        vpc=vpc_construct.vpc,
+        container_port=8000,
+        deployment_circuit_breaker_enabled=enabled,
+        deployment_circuit_breaker_rollback=rollback,
+    )
+
+    service_sg_id = stack.get_logical_id(service_construct.security_group.node.default_child)
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECS::Service", 1)
+    template.has_resource_properties(
+        "AWS::ECS::Service",
+        {
+            "LaunchType": "FARGATE",
+            "DesiredCount": 1,
+            "NetworkConfiguration": {
+                "AwsvpcConfiguration": {
+                    "AssignPublicIp": "DISABLED",
+                    "SecurityGroups": [{"Fn::GetAtt": [service_sg_id, "GroupId"]}],
+                }
+            },
+            "DeploymentConfiguration": Match.object_like(
+                {
+                    "DeploymentCircuitBreaker": {
+                        "Enable": enabled,
+                        "Rollback": rollback,
+                    }
+                }
+            ),
             "LoadBalancers": Match.absent(),
         },
     )
