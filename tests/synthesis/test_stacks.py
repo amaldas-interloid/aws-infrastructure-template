@@ -427,6 +427,7 @@ def test_each_stack_synthesizes_independently_with_zero_resources(
         outputs = template_json.get("Outputs", {})
         assert "EcrRepositoryUri" in outputs
         assert "EcsClusterName" in outputs
+        assert "EcsTaskDefinitionFamily" in outputs
         assert "EcsServiceName" in outputs
     elif stack_cls is DatabaseStack:
         assert isinstance(stack, DatabaseStack)
@@ -614,10 +615,14 @@ def test_backend_stack_with_ecr_registry() -> None:
     service_id = next(
         logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::ECS::Service"
     )
+    task_def_res = next(
+        res for res in resources.values() if res["Type"] == "AWS::ECS::TaskDefinition"
+    )
     outputs = template_json.get("Outputs", {})
     assert "EcrRepositoryUri" in outputs
     assert {"Ref": repo_id} in outputs["EcrRepositoryUri"]["Value"]["Fn::Join"][1]
     assert outputs["EcsClusterName"]["Value"] == {"Ref": cluster_id}
+    assert outputs["EcsTaskDefinitionFamily"]["Value"] == task_def_res["Properties"]["Family"]
     assert outputs["EcsServiceName"]["Value"] == {"Fn::GetAtt": [service_id, "Name"]}
 
 
@@ -646,6 +651,7 @@ def test_backend_stack_with_dockerhub_registry() -> None:
     outputs = template.to_json().get("Outputs", {})
     assert "EcrRepositoryUri" not in outputs
     assert "EcsClusterName" in outputs
+    assert "EcsTaskDefinitionFamily" not in outputs
     assert "EcsServiceName" not in outputs
 
 
@@ -681,6 +687,7 @@ def test_backend_stack_with_ecs_ec2_launch_type() -> None:
     outputs = template.to_json().get("Outputs", {})
     assert "EcrRepositoryUri" in outputs
     assert "EcsClusterName" in outputs
+    assert "EcsTaskDefinitionFamily" not in outputs
     assert "EcsServiceName" not in outputs
 
 
@@ -829,6 +836,7 @@ def test_backend_stack_with_ec2_deployment() -> None:
     outputs = template.to_json().get("Outputs", {})
     assert "EcrRepositoryUri" in outputs
     assert "EcsClusterName" not in outputs
+    assert "EcsTaskDefinitionFamily" not in outputs
     assert "EcsServiceName" not in outputs
 
 
@@ -862,6 +870,7 @@ def test_backend_stack_with_ec2_deployment_and_dockerhub_registry() -> None:
     outputs = template.to_json().get("Outputs", {})
     assert "EcrRepositoryUri" not in outputs
     assert "EcsClusterName" not in outputs
+    assert "EcsTaskDefinitionFamily" not in outputs
     assert "EcsServiceName" not in outputs
 
 
@@ -1117,7 +1126,14 @@ def test_backend_stack_with_ecs_create_service_disabled() -> None:
     _assert_alb_layout(template)
     _assert_fargate_task_definition(template)
     _assert_no_fargate_service(template)
-    outputs = template.to_json().get("Outputs", {})
+    template_json = template.to_json()
+    task_def_res = next(
+        res
+        for res in template_json.get("Resources", {}).values()
+        if res["Type"] == "AWS::ECS::TaskDefinition"
+    )
+    outputs = template_json.get("Outputs", {})
     assert "EcrRepositoryUri" in outputs
     assert "EcsClusterName" in outputs
+    assert outputs["EcsTaskDefinitionFamily"]["Value"] == task_def_res["Properties"]["Family"]
     assert "EcsServiceName" not in outputs

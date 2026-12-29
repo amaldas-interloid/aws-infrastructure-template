@@ -190,6 +190,13 @@ class BackendStack(BaseInfraStack):
                 value=self.ecs.cluster.cluster_name,
                 description="Name of the Amazon ECS cluster running the backend.",
             )
+        if self.task_definition is not None:
+            cdk.CfnOutput(
+                self,
+                "EcsTaskDefinitionFamily",
+                value=self.task_definition.task_definition.family,
+                description="Family name of the Amazon ECS Fargate task definition.",
+            )
         if self.service is not None:
             cdk.CfnOutput(
                 self,
