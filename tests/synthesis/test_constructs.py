@@ -6,10 +6,17 @@ import json
 
 import aws_cdk as cdk
 import pytest
+from aws_cdk import aws_ec2 as ec2
 from aws_cdk import aws_ecs as ecs
+from aws_cdk import aws_secretsmanager as secretsmanager
 from aws_cdk.assertions import Match, Template
 
-from aws_infrastructure_template.config import EcrConfig, InfrastructureConfig, NetworkConfig
+from aws_infrastructure_template.config import (
+    DatabaseConfig,
+    EcrConfig,
+    InfrastructureConfig,
+    NetworkConfig,
+)
 from aws_infrastructure_template.providers.cdk.constructs import (
     AlbConstruct,
     BackendConstruct,
@@ -62,21 +69,213 @@ def test_backend_construct_creates_no_aws_resources(dev_config: InfrastructureCo
     _assert_zero_resources(stack)
 
 
-def test_database_construct_creates_no_aws_resources(prod_config: InfrastructureConfig) -> None:
+def test_database_construct_creates_rds_postgres_in_isolated_subnets(
+    prod_config: InfrastructureConfig,
+) -> None:
     app = cdk.App()
     stack = cdk.Stack(app, "TestDatabaseConstructStack")
+    vpc_construct = VpcConstruct(stack, "Vpc")
+    backend_sg = ec2.SecurityGroup(stack, "BackendSg", vpc=vpc_construct.vpc)
     construct = DatabaseConstruct(
         stack,
         "Database",
         config=prod_config.database,
         environment=prod_config.environment,
+        vpc=vpc_construct.vpc,
+        backend_security_group=backend_sg,
     )
 
     assert construct.component_name == "database"
-    metadata = [entry.data for entry in construct.node.metadata if entry.type == "scaffold_intent"]
-    assert metadata and metadata[0]["resources_created"] == 0
-    assert metadata[0]["multi_az"] is True
-    _assert_zero_resources(stack)
+    assert construct.secret is not None
+    assert construct.instance is not None
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::RDS::DBInstance", 1)
+    template.resource_count_is("AWS::RDS::DBSubnetGroup", 1)
+    template.resource_count_is("AWS::SecretsManager::Secret", 1)
+    template.resource_count_is("AWS::SecretsManager::SecretTargetAttachment", 1)
+    template.resource_count_is("AWS::KMS::Key", 0)
+    template.resource_count_is("AWS::EC2::SecurityGroup", 2)
+    template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
+
+    isolated_subnet_ids = {
+        stack.get_logical_id(subnet.node.default_child)
+        for subnet in vpc_construct.vpc.isolated_subnets
+    }
+    resources = template.to_json().get("Resources", {})
+    subnet_group_res = next(
+        res for res in resources.values() if res["Type"] == "AWS::RDS::DBSubnetGroup"
+    )
+    assert {s["Ref"] for s in subnet_group_res["Properties"]["SubnetIds"]} == isolated_subnet_ids
+
+    db_sg_id = stack.get_logical_id(construct.security_group.node.default_child)
+    backend_sg_id = stack.get_logical_id(backend_sg.node.default_child)
+    template.has_resource_properties(
+        "AWS::EC2::SecurityGroupIngress",
+        {
+            "IpProtocol": "tcp",
+            "FromPort": prod_config.database.port,
+            "ToPort": prod_config.database.port,
+            "GroupId": {"Fn::GetAtt": [db_sg_id, "GroupId"]},
+            "SourceSecurityGroupId": {"Fn::GetAtt": [backend_sg_id, "GroupId"]},
+            "CidrIp": Match.absent(),
+        },
+    )
+    template.has_resource(
+        "AWS::RDS::DBInstance",
+        {
+            "DeletionPolicy": "Retain",
+            "UpdateReplacePolicy": "Retain",
+            "Properties": Match.object_like(
+                {
+                    "Engine": "postgres",
+                    "EngineVersion": "16",
+                    "DBInstanceClass": "db.t4g.medium",
+                    "DBName": "appdb",
+                    "Port": "5432",
+                    "AllocatedStorage": "50",
+                    "MaxAllocatedStorage": 200,
+                    "StorageType": "gp3",
+                    "StorageEncrypted": True,
+                    "KmsKeyId": Match.absent(),
+                    "PubliclyAccessible": False,
+                    "MultiAZ": True,
+                    "DeletionProtection": True,
+                    "BackupRetentionPeriod": 14,
+                    "VPCSecurityGroups": [{"Fn::GetAtt": [db_sg_id, "GroupId"]}],
+                }
+            ),
+        },
+    )
+    template.has_resource(
+        "AWS::SecretsManager::Secret",
+        {
+            "DeletionPolicy": "Retain",
+            "UpdateReplacePolicy": "Retain",
+        },
+    )
+    template.has_resource(
+        "AWS::SecretsManager::SecretTargetAttachment",
+        {
+            "DeletionPolicy": Match.absent(),
+            "UpdateReplacePolicy": Match.absent(),
+        },
+    )
+    assert resources[db_sg_id]["DeletionPolicy"] == "Retain"
+    assert resources[db_sg_id]["UpdateReplacePolicy"] == "Retain"
+    template.has_resource(
+        "AWS::EC2::SecurityGroupIngress",
+        {
+            "DeletionPolicy": "Retain",
+            "UpdateReplacePolicy": "Retain",
+        },
+    )
+
+
+def test_database_construct_without_backend_security_group_creates_no_ingress(
+    dev_config: InfrastructureConfig,
+) -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestDatabaseNoBackendSgStack")
+    vpc_construct = VpcConstruct(stack, "Vpc")
+    DatabaseConstruct(
+        stack,
+        "Database",
+        config=dev_config.database,
+        environment=dev_config.environment,
+        vpc=vpc_construct.vpc,
+    )
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::RDS::DBInstance", 1)
+    template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+    template.resource_count_is("AWS::EC2::SecurityGroupIngress", 0)
+    template.has_resource_properties(
+        "AWS::EC2::SecurityGroup",
+        {
+            "SecurityGroupIngress": Match.absent(),
+        },
+    )
+
+
+def test_database_construct_supports_custom_port_gp2_and_disabled_autoscaling() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestDatabaseCustomOptionsStack")
+    vpc_construct = VpcConstruct(stack, "Vpc")
+    db_config = DatabaseConfig(
+        engine="postgres",
+        engine_version="15",
+        instance_class="db.t4g.small",
+        allocated_storage_gib=30,
+        max_allocated_storage_gib=None,
+        storage_type="gp2",
+        database_name="custom_db",
+        port=5433,
+        backup_retention_days=3,
+    )
+    DatabaseConstruct(
+        stack,
+        "Database",
+        config=db_config,
+        environment="development",
+        vpc=vpc_construct.vpc,
+    )
+
+    template = Template.from_stack(stack)
+    template.has_resource(
+        "AWS::RDS::DBInstance",
+        {
+            "DeletionPolicy": "Delete",
+            "UpdateReplacePolicy": "Delete",
+            "Properties": Match.object_like(
+                {
+                    "Engine": "postgres",
+                    "EngineVersion": "15",
+                    "DBInstanceClass": "db.t4g.small",
+                    "DBName": "custom_db",
+                    "Port": "5433",
+                    "AllocatedStorage": "30",
+                    "MaxAllocatedStorage": Match.absent(),
+                    "StorageType": "gp2",
+                    "StorageEncrypted": True,
+                    "PubliclyAccessible": False,
+                    "BackupRetentionPeriod": 3,
+                    "MultiAZ": False,
+                    "DeletionProtection": False,
+                }
+            ),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error_match"),
+    [
+        ({"engine": "mysql"}, "only 'postgres' is supported"),
+        ({"storage_type": "io1", "allocated_storage_gib": 100}, "IOPS"),
+        ({"storage_type": "io2", "allocated_storage_gib": 100}, "IOPS"),
+        ({"publicly_accessible": True}, "publicly_accessible=True"),
+        ({"encryption_at_rest": False}, "encryption_at_rest=False"),
+        ({"engine_version": "16.4"}, "Unsupported PostgreSQL engine_version"),
+        ({"engine_version": "99"}, "Unsupported PostgreSQL engine_version"),
+    ],
+)
+def test_database_construct_rejects_unsupported_config(
+    overrides: dict[str, object],
+    error_match: str,
+) -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestDatabaseInvalidConfigStack")
+    vpc_construct = VpcConstruct(stack, "Vpc")
+    db_config = DatabaseConfig.model_validate(overrides)
+    with pytest.raises(ValueError, match=error_match):
+        DatabaseConstruct(
+            stack,
+            "Database",
+            config=db_config,
+            environment="development",
+            vpc=vpc_construct.vpc,
+        )
 
 
 def test_ecr_repository_construct_defaults() -> None:
@@ -1038,3 +1237,196 @@ def test_ecs_fargate_service_construct_custom_deployment_circuit_breaker(
             "LoadBalancers": Match.absent(),
         },
     )
+
+
+def test_ecs_fargate_service_construct_reuses_external_same_stack_security_group() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcsFargateServiceExternalSgStack")
+    vpc_construct = VpcConstruct(stack, "Vpc")
+    cluster_construct = EcsClusterConstruct(stack, "Cluster", vpc=vpc_construct.vpc)
+    alb_construct = AlbConstruct(stack, "Alb", vpc=vpc_construct.vpc, target_port=8000)
+    ecr_construct = EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+    task_def_construct = EcsFargateTaskDefinitionConstruct(
+        stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="v1.0.0",
+        container_port=8000,
+    )
+    external_sg = ec2.SecurityGroup(
+        stack,
+        "ExternalBackendSg",
+        vpc=vpc_construct.vpc,
+        allow_all_outbound=True,
+    )
+    service_construct = EcsFargateServiceConstruct(
+        stack,
+        "Service",
+        cluster=cluster_construct.cluster,
+        task_definition=task_def_construct.task_definition,
+        vpc=vpc_construct.vpc,
+        container_port=8000,
+        security_group=external_sg,
+        alb_security_group=alb_construct.security_group,
+        target_group=alb_construct.target_group,
+    )
+
+    assert service_construct.security_group is external_sg
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::EC2::SecurityGroup", 2)
+    template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
+
+    external_sg_id = stack.get_logical_id(external_sg.node.default_child)
+    alb_sg_id = stack.get_logical_id(alb_construct.security_group.node.default_child)
+    template.has_resource_properties(
+        "AWS::EC2::SecurityGroupIngress",
+        {
+            "FromPort": 8000,
+            "ToPort": 8000,
+            "IpProtocol": "tcp",
+            "GroupId": {"Fn::GetAtt": [external_sg_id, "GroupId"]},
+            "SourceSecurityGroupId": {"Fn::GetAtt": [alb_sg_id, "GroupId"]},
+            "CidrIp": Match.absent(),
+        },
+    )
+    template.has_resource_properties(
+        "AWS::ECS::Service",
+        {
+            "NetworkConfiguration": {
+                "AwsvpcConfiguration": {
+                    "SecurityGroups": [{"Fn::GetAtt": [external_sg_id, "GroupId"]}],
+                }
+            }
+        },
+    )
+
+
+def test_ecs_fargate_service_construct_reuses_external_cross_stack_security_group() -> None:
+    app = cdk.App()
+    env = cdk.Environment(account="111111111111", region="us-east-1")
+    network_stack = cdk.Stack(app, "TestExternalSgNetworkStack", env=env)
+    vpc_construct = VpcConstruct(network_stack, "Vpc")
+    external_sg = ec2.SecurityGroup(
+        network_stack,
+        "BackendSg",
+        vpc=vpc_construct.vpc,
+        allow_all_outbound=True,
+    )
+
+    service_stack = cdk.Stack(app, "TestExternalSgServiceStack", env=env)
+    cluster_construct = EcsClusterConstruct(service_stack, "Cluster", vpc=vpc_construct.vpc)
+    alb_construct = AlbConstruct(service_stack, "Alb", vpc=vpc_construct.vpc, target_port=8000)
+    ecr_construct = EcrRepositoryConstruct(service_stack, "Ecr", config=EcrConfig())
+    task_def_construct = EcsFargateTaskDefinitionConstruct(
+        service_stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="v1.0.0",
+        container_port=8000,
+    )
+    service_construct = EcsFargateServiceConstruct(
+        service_stack,
+        "Service",
+        cluster=cluster_construct.cluster,
+        task_definition=task_def_construct.task_definition,
+        vpc=vpc_construct.vpc,
+        container_port=8000,
+        security_group=external_sg,
+        alb_security_group=alb_construct.security_group,
+        target_group=alb_construct.target_group,
+    )
+
+    assert service_construct.security_group is external_sg
+
+    network_template = Template.from_stack(network_stack)
+    network_template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+    network_template.resource_count_is("AWS::EC2::SecurityGroupIngress", 0)
+
+    service_template = Template.from_stack(service_stack)
+    service_template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+    service_template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
+    alb_sg_id = service_stack.get_logical_id(alb_construct.security_group.node.default_child)
+    service_template.has_resource_properties(
+        "AWS::EC2::SecurityGroupIngress",
+        {
+            "FromPort": 8000,
+            "ToPort": 8000,
+            "IpProtocol": "tcp",
+            "GroupId": {"Fn::ImportValue": Match.string_like_regexp("BackendSg")},
+            "SourceSecurityGroupId": {"Fn::GetAtt": [alb_sg_id, "GroupId"]},
+            "CidrIp": Match.absent(),
+        },
+    )
+    assert network_stack in service_stack.dependencies
+    assert service_stack not in network_stack.dependencies
+
+def test_ecs_fargate_task_definition_construct_environment_and_secrets() -> None:
+    app = cdk.App()
+    stack = cdk.Stack(app, "TestEcsFargateTaskDefConfigStack")
+
+    ecr_construct = EcrRepositoryConstruct(stack, "Ecr", config=EcrConfig())
+    app_secret = secretsmanager.Secret(stack, "AppSecret")
+
+    EcsFargateTaskDefinitionConstruct(
+        stack,
+        "TaskDef",
+        ecr_repository=ecr_construct.repository,
+        image_tag="v1.0.0",
+        container_port=8000,
+        environment={
+            "ENVIRONMENT": "production",
+            "DB_PORT": "5432",
+        },
+        secrets={
+            "DB_PASSWORD": ecs.Secret.from_secrets_manager(app_secret),
+        },
+    )
+
+    template = Template.from_stack(stack)
+    resources = template.to_json().get("Resources", {})
+
+    task_def = next(
+        resource
+        for resource in resources.values()
+        if resource["Type"] == "AWS::ECS::TaskDefinition"
+    )
+    container = task_def["Properties"]["ContainerDefinitions"][0]
+
+    assert container["Environment"] == [
+        {"Name": "ENVIRONMENT", "Value": "production"},
+        {"Name": "DB_PORT", "Value": "5432"},
+    ]
+
+    assert container["Secrets"] == [
+        {
+            "Name": "DB_PASSWORD",
+            "ValueFrom": {
+                "Ref": stack.get_logical_id(app_secret.node.default_child),
+            },
+        }
+    ]
+
+    assert "DB_PASSWORD" not in json.dumps(container.get("Environment", []))
+
+    policies = [
+        resource["Properties"]
+        for resource in resources.values()
+        if resource["Type"] == "AWS::IAM::Policy"
+    ]
+
+    secret_permission_found = any(
+        statement.get("Effect") == "Allow"
+        and "secretsmanager:GetSecretValue"
+        in (
+            statement.get("Action", [])
+            if isinstance(statement.get("Action"), list)
+            else [statement.get("Action")]
+        )
+        and statement.get("Resource")
+        == {"Ref": stack.get_logical_id(app_secret.node.default_child)}
+        for policy in policies
+        for statement in policy["PolicyDocument"]["Statement"]
+    )
+
+    assert secret_permission_found

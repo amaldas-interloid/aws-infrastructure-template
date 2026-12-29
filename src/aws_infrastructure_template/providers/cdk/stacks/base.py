@@ -67,6 +67,6 @@ class BaseInfraStack(cdk.Stack):
                 "environment": config.environment,
                 "component": component,
                 "iac_provider": config.iac_provider,
-                "phase": "scaffold-zero-resources",
+                "phase": "initial-deployment",
             }
         }

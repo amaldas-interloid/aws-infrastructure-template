@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from aws_cdk import Duration, RemovalPolicy
 from aws_cdk import aws_ecr as ecr
@@ -29,6 +29,8 @@ class EcsFargateTaskDefinitionConstruct(Construct):
         health_check_timeout: int = 5,
         health_check_retries: int = 3,
         health_check_start_period: int = 30,
+        environment: Mapping[str, str] | None = None,
+        secrets: Mapping[str, ecs.Secret] | None = None,
     ) -> None:
         super().__init__(scope, construct_id)
 
@@ -70,6 +72,8 @@ class EcsFargateTaskDefinitionConstruct(Construct):
 
         self.container = self.task_definition.add_container(
             "backend",
+            environment=dict(environment or {}),
+            secrets=dict(secrets or {}),
             essential=True,
             image=ecs.ContainerImage.from_ecr_repository(ecr_repository, tag=image_tag),
             logging=ecs.LogDrivers.aws_logs(

@@ -150,6 +150,18 @@
           "title": "Backup Retention Days",
           "type": "integer"
         },
+        "database_host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Database Host"
+        },
         "database_name": {
           "default": "appdb",
           "maxLength": 64,
@@ -223,8 +235,11 @@
           "type": "integer"
         },
         "provider": {
-          "const": "rds",
           "default": "rds",
+          "enum": [
+            "rds",
+            "external"
+          ],
           "title": "Provider",
           "type": "string"
         },
@@ -298,6 +313,11 @@
           "title": "Container Port",
           "type": "integer"
         },
+        "create_service": {
+          "default": true,
+          "title": "Create Service",
+          "type": "boolean"
+        },
         "deployment_circuit_breaker_enabled": {
           "default": true,
           "title": "Deployment Circuit Breaker Enabled",
@@ -307,6 +327,12 @@
           "default": true,
           "title": "Deployment Circuit Breaker Rollback",
           "type": "boolean"
+        },
+        "desired_count": {
+          "default": 1,
+          "minimum": 0,
+          "title": "Desired Count",
+          "type": "integer"
         },
         "enable_load_balancer": {
           "default": true,
@@ -457,12 +483,42 @@
       },
       "title": "RegistryConfig",
       "type": "object"
+    },
+    "SecretsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "application_secret_arn": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Application Secret Arn"
+        },
+        "database_secret_arn": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Database Secret Arn"
+        }
+      },
+      "title": "SecretsConfig",
+      "type": "object"
     }
   },
   "$id": "https://example.invalid/aws-infrastructure-template/infrastructure-config.v1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Top-level validated configuration contract for all IaC providers.",
   "properties": {
     "aws": {
       "$ref": "#/$defs/AwsTargetConfig"
@@ -513,6 +569,9 @@
       "default": "1.0",
       "title": "Schema Version",
       "type": "string"
+    },
+    "secrets": {
+      "$ref": "#/$defs/SecretsConfig"
     },
     "tags": {
       "additionalProperties": {

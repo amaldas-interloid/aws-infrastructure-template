@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import aws_cdk as cdk
 from aws_cdk import aws_ec2 as ec2
+from aws_cdk import aws_ecs as ecs
+from aws_cdk import aws_secretsmanager as secretsmanager
 from constructs import Construct
 
 from aws_infrastructure_template.config.schema import InfrastructureConfig
@@ -25,8 +27,28 @@ class BackendStack(BaseInfraStack):
         *,
         config: InfrastructureConfig,
         vpc: ec2.IVpc | None = None,
+        backend_security_group: ec2.ISecurityGroup | None = None,
+        database_endpoint: str | None = None,
+        database_secret: secretsmanager.ISecret | None = None,
     ) -> None:
         super().__init__(scope, config=config, component="backend")
+        self.application_secret: secretsmanager.ISecret | None = None
+
+        if config.secrets.application_secret_arn is not None:
+            self.application_secret = secretsmanager.Secret.from_secret_complete_arn(
+                self,
+                "ApplicationSecret",
+                config.secrets.application_secret_arn,
+            )
+
+        self.database_secret = database_secret
+
+        if self.database_secret is None and config.secrets.database_secret_arn is not None:
+            self.database_secret = secretsmanager.Secret.from_secret_complete_arn(
+                self,
+                "ExternalDatabaseSecret",
+                config.secrets.database_secret_arn,
+            )
         self.backend = BackendConstruct(
             self,
             "Backend",
@@ -78,6 +100,32 @@ class BackendStack(BaseInfraStack):
                     type="String",
                     description="Immutable ECR image tag to deploy, such as a Git commit SHA.",
                 )
+                environment = {
+                    "ENVIRONMENT": config.environment,
+                    "DEBUG": "false",
+                    "DB_HOST": database_endpoint or config.database.database_host or "",
+                    "DB_PORT": str(config.database.port),
+                    "DB_NAME": config.database.database_name,
+                    "DB_SSL": "true",
+                }
+
+                secrets: dict[str, ecs.Secret] = {}
+
+                if self.application_secret is not None:
+                    secrets["SECRET_KEY"] = ecs.Secret.from_secrets_manager(
+                        self.application_secret,
+                        field="SECRET_KEY",
+                    )
+
+                if self.database_secret is not None:
+                    secrets["DB_USER"] = ecs.Secret.from_secrets_manager(
+                        self.database_secret,
+                        field="username",
+                    )
+                    secrets["DB_PASSWORD"] = ecs.Secret.from_secrets_manager(
+                        self.database_secret,
+                        field="password",
+                    )
                 self.task_definition = EcsFargateTaskDefinitionConstruct(
                     self,
                     "TaskDefinition",
@@ -90,23 +138,32 @@ class BackendStack(BaseInfraStack):
                     health_check_timeout=config.backend.health_check_timeout,
                     health_check_retries=config.backend.health_check_retries,
                     health_check_start_period=config.backend.health_check_start_period,
+                    environment=environment,
+                    secrets=secrets,
                 )
-                self.service = EcsFargateServiceConstruct(
-                    self,
-                    "Service",
-                    cluster=self.ecs.cluster,
-                    task_definition=self.task_definition.task_definition,
-                    vpc=self.vpc,
-                    container_port=config.deployment.ecs.container_port,
-                    alb_security_group=self.alb.security_group if self.alb is not None else None,
-                    target_group=self.alb.target_group if self.alb is not None else None,
-                    deployment_circuit_breaker_enabled=(
-                        config.deployment.ecs.deployment_circuit_breaker_enabled
-                    ),
-                    deployment_circuit_breaker_rollback=(
-                        config.deployment.ecs.deployment_circuit_breaker_rollback
-                    ),
-                )
+                if config.deployment.ecs.create_service:
+                    self.service = EcsFargateServiceConstruct(
+                        self,
+                        "Service",
+                        cluster=self.ecs.cluster,
+                        task_definition=self.task_definition.task_definition,
+                        vpc=self.vpc,
+                        container_port=config.deployment.ecs.container_port,
+                        desired_count=config.deployment.ecs.desired_count,
+                        security_group=backend_security_group,
+                        alb_security_group=(
+                            self.alb.security_group if self.alb is not None else None
+                        ),
+                        target_group=self.alb.target_group if self.alb is not None else None,
+                        deployment_circuit_breaker_enabled=(
+                            config.deployment.ecs.deployment_circuit_breaker_enabled
+                        ),
+                        deployment_circuit_breaker_rollback=(
+                            config.deployment.ecs.deployment_circuit_breaker_rollback
+                        ),
+                    )
+                else:
+                    self.service = None
             else:
                 self.image_tag_parameter = None
                 self.task_definition = None

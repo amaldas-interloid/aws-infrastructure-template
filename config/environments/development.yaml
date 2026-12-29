@@ -3,6 +3,10 @@ project: sample-app
 environment: development
 iac_provider: cdk
 
+secrets:
+  application_secret_arn: arn:aws:secretsmanager:ap-south-1:651846062444:secret:sample-app/development/application-nTeUvd
+  database_secret_arn: arn:aws:secretsmanager:ap-south-1:651846062444:secret:sample-app/development/database-qWaFdq
+
 network:
   cidr: 10.0.0.0/16
   max_azs: 2
@@ -16,7 +20,7 @@ network:
 # Add an explicit `aws:` block with `account_id` and/or `region` only to override them.
 
 frontend:
-  enabled: true
+  enabled: false
   framework: react
   https_only: true
   custom_domain: null
@@ -27,32 +31,24 @@ backend:
   runtime: fastapi
   port: 8000
   health_check_path: /health
-  https_only: true
+  https_only: false
   min_capacity: 1
   max_capacity: 2
 
 database:
   enabled: true
-  provider: rds
+  provider: external
+  database_host: ep-small-waterfall-bnryrwvw-pooler.c-10.us-east-2.aws.neon.tech
   engine: postgres
-  engine_version: "16"
-  instance_class: db.t4g.micro
-  allocated_storage_gib: 20
-  max_allocated_storage_gib: 50
-  storage_type: gp3
-  database_name: appdb
+  database_name: neondb
   port: 5432
-  backup_retention_days: 1
-  deletion_protection: false
-  encryption_at_rest: true
-  multi_az: false
-  publicly_accessible: false
 
 deployment:
   provider: ecs
   ecs:
     launch_type: FARGATE
     enable_load_balancer: true
+    desired_count: 0
 
 registry:
   provider: ecr

@@ -14,7 +14,7 @@ RegistryProviderName = Literal["ecr", "dockerhub"]
 EcrImageTagMutability = Literal["IMMUTABLE", "MUTABLE"]
 FrontendFramework = Literal["react", "nextjs", "static", "vue"]
 BackendRuntime = Literal["fastapi", "python", "container"]
-DatabaseProviderName = Literal["rds"]
+DatabaseProviderName = Literal["rds", "external"]
 DatabaseEngine = Literal["postgres", "mysql"]
 DatabaseStorageType = Literal["gp2", "gp3", "io1", "io2"]
 
@@ -222,6 +222,7 @@ class BackendConfig(_StrictModel):
 class DatabaseConfig(_StrictModel):
     enabled: bool = True
     provider: DatabaseProviderName = "rds"
+    database_host: str | None = None
     engine: DatabaseEngine = "postgres"
     engine_version: str = Field(default="16", min_length=1, max_length=20)
     instance_class: str = Field(default="db.t4g.micro", min_length=1, max_length=64)
@@ -292,7 +293,9 @@ class DatabaseConfig(_StrictModel):
 class EcsConfig(_StrictModel):
     launch_type: EcsLaunchType = "FARGATE"
     enable_load_balancer: bool = True
+    create_service: bool = True
     container_port: int = Field(default=8000, ge=1, le=65535)
+    desired_count: int = Field(default=1, ge=0)
     deployment_circuit_breaker_enabled: bool = True
     deployment_circuit_breaker_rollback: bool = True
 
@@ -320,9 +323,12 @@ class RegistryConfig(_StrictModel):
     provider: RegistryProviderName = "ecr"
     ecr: EcrConfig = Field(default_factory=EcrConfig)
 
+class SecretsConfig(_StrictModel):
+    application_secret_arn: str | None = None
+    database_secret_arn: str | None = None
+
 
 class InfrastructureConfig(_StrictModel):
-    """Top-level validated configuration contract for all IaC providers."""
 
     schema_version: Literal["1.0"] = "1.0"
     project: str = Field(
@@ -335,6 +341,7 @@ class InfrastructureConfig(_StrictModel):
     frontend: FrontendConfig = Field(default_factory=FrontendConfig)
     backend: BackendConfig = Field(default_factory=BackendConfig)
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
+    secrets: SecretsConfig = Field(default_factory=SecretsConfig)
     deployment: DeploymentConfig = Field(default_factory=DeploymentConfig)
     registry: RegistryConfig = Field(default_factory=RegistryConfig)
     tags: dict[str, str] = Field(default_factory=dict)
@@ -369,6 +376,18 @@ class InfrastructureConfig(_StrictModel):
             raise ValueError(
                 "At least one component (frontend, backend, or database) must be enabled."
             )
+
+        if self.database.enabled and self.database.provider == "rds":
+            if self.network.availability_zones is not None:
+                if len(set(self.network.availability_zones)) < 2:
+                    raise ValueError(
+                        "RDS database requires at least 2 unique availability zones in "
+                        "network.availability_zones when database.enabled=true."
+                    )
+            elif self.network.max_azs < 2:
+                raise ValueError(
+                    "RDS database requires network.max_azs >= 2 when database.enabled=true."
+                )
 
         if self.environment == "production":
             errors: list[str] = []

@@ -32,20 +32,53 @@ def build_app(
     if config.frontend.enabled:
         FrontendStack(cdk_app, config=config)
 
+    database_stack: DatabaseStack | None = None
+
+    if config.database.enabled and config.database.provider == "rds":
+        database_vpc = network_stack.vpc if network_stack is not None else None
+        database_backend_sg = (
+            network_stack.backend_security_group if network_stack is not None else None
+        )
+        database_stack = DatabaseStack(
+            cdk_app,
+            config=config,
+            vpc=database_vpc,
+            backend_security_group=database_backend_sg,
+        )
+        if network_stack is not None and database_vpc is not None:
+            database_stack.add_dependency(network_stack)
+
     if config.backend.enabled:
         backend_vpc = (
             network_stack.vpc
             if network_stack is not None and config.deployment.provider == "ecs"
             else None
         )
-        backend_stack = BackendStack(cdk_app, config=config, vpc=backend_vpc)
+        backend_sg = (
+            network_stack.backend_security_group
+            if network_stack is not None and config.deployment.provider == "ecs"
+            else None
+        )
+        backend_stack = BackendStack(
+            cdk_app,
+            config=config,
+            vpc=backend_vpc,
+            backend_security_group=backend_sg,
+            database_endpoint=(
+                database_stack.database_endpoint
+                if database_stack is not None
+                else None
+            ),
+            database_secret=(
+                database_stack.secret
+                if database_stack is not None
+                else None
+            ),
+        )
         if network_stack is not None and backend_vpc is not None:
             backend_stack.add_dependency(network_stack)
 
-    if config.database.enabled:
-        database_vpc = network_stack.vpc if network_stack is not None else None
-        database_stack = DatabaseStack(cdk_app, config=config, vpc=database_vpc)
-        if network_stack is not None and database_vpc is not None:
-            database_stack.add_dependency(network_stack)
+        if database_stack is not None:
+            backend_stack.add_dependency(database_stack)
 
     return cdk_app

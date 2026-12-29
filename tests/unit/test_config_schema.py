@@ -832,3 +832,93 @@ def test_unknown_network_fields_are_rejected() -> None:
     data = make_config_dict(overrides={"network": {"enable_dns_hostnames": True}})
     with pytest.raises(ValidationError, match=r"extra_forbidden|Extra inputs"):
         InfrastructureConfig.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("network_overrides", "expected_message"),
+    [
+        (
+            {"max_azs": 1, "nat_gateways": 1},
+            r"RDS database requires network\.max_azs >= 2",
+        ),
+        (
+            {"max_azs": 1, "nat_gateways": 0},
+            r"RDS database requires network\.max_azs >= 2",
+        ),
+        (
+            {
+                "max_azs": 2,
+                "availability_zones": ["us-east-1a"],
+                "nat_gateways": 1,
+            },
+            r"RDS database requires at least 2 unique availability zones",
+        ),
+        (
+            {
+                "max_azs": 2,
+                "availability_zones": ["us-east-1a", "us-east-1a"],
+                "nat_gateways": 1,
+            },
+            r"Duplicate availability zone",
+        ),
+    ],
+)
+def test_enabled_rds_requires_at_least_two_availability_zones(
+    network_overrides: dict[str, object],
+    expected_message: str,
+) -> None:
+    data = make_config_dict(
+        overrides={
+            "database": {"enabled": True, "provider": "rds"},
+            "network": network_overrides,
+        }
+    )
+    with pytest.raises(ValidationError, match=expected_message):
+        InfrastructureConfig.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "network_overrides",
+    [
+        {"max_azs": 2, "nat_gateways": 1},
+        {"max_azs": 3, "nat_gateways": 1},
+        {
+            "max_azs": 1,
+            "availability_zones": ["us-east-1a", "us-east-1b"],
+            "nat_gateways": 1,
+        },
+    ],
+)
+def test_enabled_rds_accepts_two_or_more_effective_availability_zones(
+    network_overrides: dict[str, object],
+) -> None:
+    data = make_config_dict(
+        overrides={
+            "database": {"enabled": True, "provider": "rds"},
+            "network": network_overrides,
+        }
+    )
+    config = InfrastructureConfig.model_validate(data)
+    assert config.database.enabled is True
+    assert config.database.provider == "rds"
+
+
+@pytest.mark.parametrize(
+    "network_overrides",
+    [
+        {"max_azs": 1, "nat_gateways": 1},
+        {"max_azs": 1, "nat_gateways": 0},
+        {"availability_zones": ["us-east-1a"], "nat_gateways": 1},
+    ],
+)
+def test_single_az_network_is_allowed_when_rds_is_disabled(
+    network_overrides: dict[str, object],
+) -> None:
+    data = make_config_dict(
+        overrides={
+            "database": {"enabled": False},
+            "network": network_overrides,
+        }
+    )
+    config = InfrastructureConfig.model_validate(data)
+    assert config.database.enabled is False

@@ -57,14 +57,24 @@ def test_repository_environment_configs_load_cleanly(
     assert config.network.private_subnet_cidr_mask == 24
     assert config.network.isolated_subnet_cidr_mask == 24
     assert config.network.nat_gateways == (2 if env_name == "production" else 1)
-    assert config.database.provider == "rds"
-    assert config.database.engine == "postgres"
-    assert config.database.engine_version == "16"
-    assert config.database.storage_type == "gp3"
-    assert config.database.database_name == "appdb"
-    assert config.database.port == 5432
-    assert config.database.max_allocated_storage_gib is not None
-    assert config.database.max_allocated_storage_gib >= config.database.allocated_storage_gib
+    if env_name == "development":
+        assert config.database.provider == "external"
+        assert config.database.engine == "postgres"
+        assert (
+            config.database.database_host
+            == "ep-small-waterfall-bnryrwvw-pooler.c-10.us-east-2.aws.neon.tech"
+        )
+        assert config.database.database_name == "neondb"
+        assert config.database.port == 5432
+    else:
+        assert config.database.provider == "rds"
+        assert config.database.engine == "postgres"
+        assert config.database.engine_version == "16"
+        assert config.database.storage_type == "gp3"
+        assert config.database.database_name == "appdb"
+        assert config.database.port == 5432
+        assert config.database.max_allocated_storage_gib is not None
+        assert config.database.max_allocated_storage_gib >= config.database.allocated_storage_gib
 
 
 def test_env_var_resolution_strips_whitespace(monkeypatch: pytest.MonkeyPatch) -> None:

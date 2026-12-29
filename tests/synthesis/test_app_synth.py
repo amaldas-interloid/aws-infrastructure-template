@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from aws_cdk.assertions import Template
+from aws_cdk.assertions import Match, Template
 
 from aws_infrastructure_template.config import (
     CDK_DEFAULT_ACCOUNT_ENV,
@@ -182,27 +182,36 @@ def test_environment_assembly_shares_single_vpc_across_stacks(
     app = build_app(config, outdir=str(outdir))
     assembly = app.synth()
 
-    expected_stacks = sorted(
-        [
-            f"sample-app-{env_name}-network",
-            f"sample-app-{env_name}-frontend",
-            f"sample-app-{env_name}-backend",
-            f"sample-app-{env_name}-database",
-        ]
-    )
+    expected_stack_names = [
+        f"sample-app-{env_name}-network",
+        f"sample-app-{env_name}-backend",
+    ]
+    if config.database.enabled and config.database.provider == "rds":
+        expected_stack_names.append(f"sample-app-{env_name}-database")
+
+    if env_name != "development":
+        expected_stack_names.append(f"sample-app-{env_name}-frontend")
+    expected_stacks = sorted(expected_stack_names)
     stack_artifacts = assembly.stacks
     assert sorted(stack.id for stack in stack_artifacts) == expected_stacks
     assert _total_vpc_count(assembly) == 1
 
     network_node = app.node.find_child(f"sample-app-{env_name}-network")
     backend_node = app.node.find_child(f"sample-app-{env_name}-backend")
-    database_node = app.node.find_child(f"sample-app-{env_name}-database")
+
+    if config.database.enabled and config.database.provider == "rds":
+        database_node = app.node.find_child(f"sample-app-{env_name}-database")
+
+        assert database_node.vpc is network_node.vpc  # type: ignore[attr-defined]
+        assert network_node in database_node.dependencies  # type: ignore[attr-defined]
+        assert database_node not in network_node.dependencies  # type: ignore[attr-defined]
+        assert database_node in backend_node.dependencies  # type: ignore[attr-defined]
+        assert backend_node not in database_node.dependencies  # type: ignore[attr-defined]
     assert backend_node.vpc is network_node.vpc  # type: ignore[attr-defined]
-    assert database_node.vpc is network_node.vpc  # type: ignore[attr-defined]
+    assert network_node.backend_security_group is not None  # type: ignore[attr-defined]
+    assert backend_node.service.security_group is network_node.backend_security_group  # type: ignore[attr-defined]
     assert network_node in backend_node.dependencies  # type: ignore[attr-defined]
-    assert network_node in database_node.dependencies  # type: ignore[attr-defined]
-    assert backend_node not in network_node.dependencies  # type: ignore[attr-defined]
-    assert database_node not in network_node.dependencies  # type: ignore[attr-defined]
+    assert backend_node not in network_node.dependencies  # type: ignore[attr-defined] 
 
     for artifact in stack_artifacts:
         assert artifact.environment.account == expected_account
@@ -210,12 +219,31 @@ def test_environment_assembly_shares_single_vpc_across_stacks(
         template = Template.from_json(artifact.template)
         if artifact.id == f"sample-app-{env_name}-network":
             _assert_shared_vpc_layout(template, expected_nat_gateways=expected_nat_gateways)
+            template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+            template.resource_count_is("AWS::EC2::SecurityGroupIngress", 0)
         elif artifact.id == f"sample-app-{env_name}-backend":
             _assert_no_vpc_resources(template)
             template.resource_count_is("AWS::ECR::Repository", 1)
             template.resource_count_is("AWS::ECS::Cluster", 1)
             template.resource_count_is("AWS::ECS::Service", 1)
-            _assert_alb_layout(template, expected_security_groups=2)
+            template.has_resource_properties(
+                "AWS::ECS::Service",
+                {"DesiredCount": 0 if env_name == "development" else 1},
+            )
+            _assert_alb_layout(template, expected_security_groups=1)
+            template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
+            template.has_resource_properties(
+                "AWS::EC2::SecurityGroupIngress",
+                {
+                    "IpProtocol": "tcp",
+                    "FromPort": 8000,
+                    "ToPort": 8000,
+                    "GroupId": {
+                        "Fn::ImportValue": Match.string_like_regexp("BackendSecurityGroup")
+                    },
+                    "CidrIp": Match.absent(),
+                },
+            )
             template.has_resource_properties(
                 "AWS::ECR::Repository",
                 {
@@ -223,6 +251,98 @@ def test_environment_assembly_shares_single_vpc_across_stacks(
                     "ImageTagMutability": "IMMUTABLE",
                 },
             )
+        elif artifact.id == f"sample-app-{env_name}-database":
+            _assert_no_vpc_resources(template)
+            if env_name == "development":
+                assert artifact.template.get("Resources", {}) == {}, (
+                    f"External database stack {artifact.id} unexpectedly generated AWS resources: "
+                    f"{artifact.template.get('Resources')}"
+                )
+                continue
+            template.resource_count_is("AWS::RDS::DBInstance", 1)
+            template.resource_count_is("AWS::RDS::DBSubnetGroup", 1)
+            template.resource_count_is("AWS::SecretsManager::Secret", 1)
+            template.resource_count_is("AWS::SecretsManager::SecretTargetAttachment", 1)
+            template.resource_count_is("AWS::KMS::Key", 0)
+            template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+            template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
+            template.has_resource_properties(
+                "AWS::RDS::DBInstance",
+                {
+                    "Engine": "postgres",
+                    "EngineVersion": "16",
+                    "DBName": "appdb",
+                    "Port": "5432",
+                    "StorageType": "gp3",
+                    "StorageEncrypted": True,
+                    "PubliclyAccessible": False,
+                    "MultiAZ": env_name == "production",
+                    "DeletionProtection": env_name == "production",
+                    "KmsKeyId": Match.absent(),
+                },
+            )
+            template.has_resource_properties(
+                "AWS::EC2::SecurityGroupIngress",
+                {
+                    "IpProtocol": "tcp",
+                    "FromPort": 5432,
+                    "ToPort": 5432,
+                    "SourceSecurityGroupId": {
+                        "Fn::ImportValue": Match.string_like_regexp("BackendSecurityGroup")
+                    },
+                    "CidrIp": Match.absent(),
+                },
+            )
+            resources = artifact.template.get("Resources", {})
+            subnet_group_res = next(
+                res for res in resources.values() if res["Type"] == "AWS::RDS::DBSubnetGroup"
+            )
+            for subnet_ref in subnet_group_res["Properties"]["SubnetIds"]:
+                assert "Isolated" in json.dumps(subnet_ref)
+                assert "Private" not in json.dumps(subnet_ref)
+                assert "Public" not in json.dumps(subnet_ref)
+            outputs = artifact.template.get("Outputs", {})
+            assert "DatabaseEndpoint" in outputs
+            assert "DatabaseSecretArn" in outputs
+
+            db_instance_res = next(
+                res for res in resources.values() if res["Type"] == "AWS::RDS::DBInstance"
+            )
+            secret_res = next(
+                res for res in resources.values() if res["Type"] == "AWS::SecretsManager::Secret"
+            )
+            attachment_res = next(
+                res
+                for res in resources.values()
+                if res["Type"] == "AWS::SecretsManager::SecretTargetAttachment"
+            )
+            db_sg_res = next(
+                res for res in resources.values() if res["Type"] == "AWS::EC2::SecurityGroup"
+            )
+            db_ingress_res = next(
+                res for res in resources.values() if res["Type"] == "AWS::EC2::SecurityGroupIngress"
+            )
+            if env_name == "production":
+                assert db_instance_res["DeletionPolicy"] == "Retain"
+                assert db_instance_res["UpdateReplacePolicy"] == "Retain"
+                assert secret_res["DeletionPolicy"] == "Retain"
+                assert secret_res["UpdateReplacePolicy"] == "Retain"
+                assert db_sg_res["DeletionPolicy"] == "Retain"
+                assert db_sg_res["UpdateReplacePolicy"] == "Retain"
+                assert db_ingress_res["DeletionPolicy"] == "Retain"
+                assert db_ingress_res["UpdateReplacePolicy"] == "Retain"
+            else:
+                assert db_instance_res["DeletionPolicy"] == "Delete"
+                assert db_instance_res["UpdateReplacePolicy"] == "Delete"
+                assert secret_res["DeletionPolicy"] == "Delete"
+                assert secret_res["UpdateReplacePolicy"] == "Delete"
+                assert "DeletionPolicy" not in db_sg_res
+                assert "UpdateReplacePolicy" not in db_sg_res
+                assert "DeletionPolicy" not in db_ingress_res
+                assert "UpdateReplacePolicy" not in db_ingress_res
+            # SecretTargetAttachment stays at CloudFormation default Delete in all envs.
+            assert "DeletionPolicy" not in attachment_res
+            assert "UpdateReplacePolicy" not in attachment_res
         else:
             _assert_no_vpc_resources(template)
             assert artifact.template.get("Resources", {}) == {}, (
@@ -249,12 +369,13 @@ def test_only_enabled_components_produce_stacks(tmp_path: Path) -> None:
     assert _total_vpc_count(assembly) == 1
     templates = {stack.id: Template.from_json(stack.template) for stack in assembly.stacks}
     _assert_shared_vpc_layout(templates["sample-app-development-network"])
+    templates["sample-app-development-network"].resource_count_is("AWS::EC2::SecurityGroup", 1)
     backend_template = templates["sample-app-development-backend"]
     _assert_no_vpc_resources(backend_template)
     backend_template.resource_count_is("AWS::ECR::Repository", 1)
     backend_template.resource_count_is("AWS::ECS::Cluster", 1)
     backend_template.resource_count_is("AWS::ECS::Service", 1)
-    _assert_alb_layout(backend_template, expected_security_groups=2)
+    _assert_alb_layout(backend_template, expected_security_groups=1)
     backend_template.has_resource_properties(
         "AWS::ECR::Repository",
         {
@@ -287,10 +408,16 @@ def test_full_app_synthesis_with_dockerhub_creates_no_ecr_repository(tmp_path: P
         template.resource_count_is("AWS::ECR::Repository", 0)
         if artifact.id == "sample-app-development-network":
             _assert_shared_vpc_layout(template)
+            template.resource_count_is("AWS::EC2::SecurityGroup", 0)
         elif artifact.id == "sample-app-development-backend":
             _assert_no_vpc_resources(template)
             template.resource_count_is("AWS::ECS::Cluster", 1)
             _assert_alb_layout(template)
+        elif artifact.id == "sample-app-development-database":
+            _assert_no_vpc_resources(template)
+            template.resource_count_is("AWS::RDS::DBInstance", 1)
+            template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+            template.resource_count_is("AWS::EC2::SecurityGroupIngress", 0)
         else:
             template.resource_count_is("AWS::ECS::Cluster", 0)
             _assert_no_vpc_resources(template)
@@ -332,12 +459,18 @@ def test_full_app_synthesis_with_ecs_alb_disabled_creates_no_alb_resources(
         template = Template.from_json(artifact.template)
         if artifact.id == "sample-app-development-network":
             _assert_shared_vpc_layout(template)
+            template.resource_count_is("AWS::EC2::SecurityGroup", 1)
         elif artifact.id == "sample-app-development-backend":
             _assert_no_vpc_resources(template)
             template.resource_count_is("AWS::ECR::Repository", 1)
             template.resource_count_is("AWS::ECS::Cluster", 1)
             template.resource_count_is("AWS::ECS::Service", 1)
-            _assert_no_alb_resources(template, expected_security_groups=1)
+            _assert_no_alb_resources(template, expected_security_groups=0)
+        elif artifact.id == "sample-app-development-database":
+            _assert_no_vpc_resources(template)
+            template.resource_count_is("AWS::RDS::DBInstance", 1)
+            template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+            template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
         else:
             _assert_no_vpc_resources(template)
             _assert_no_alb_resources(template)
@@ -370,14 +503,23 @@ def test_full_app_synthesis_with_ec2_deployment_creates_no_ecs_or_alb_resources(
     for artifact in assembly.stacks:
         template = Template.from_json(artifact.template)
         template.resource_count_is("AWS::ECS::Cluster", 0)
-        _assert_no_alb_resources(template)
         if artifact.id == "sample-app-development-network":
+            _assert_no_alb_resources(template)
             _assert_shared_vpc_layout(template)
+            template.resource_count_is("AWS::EC2::SecurityGroup", 0)
         elif artifact.id == "sample-app-development-backend":
+            _assert_no_alb_resources(template)
             _assert_no_vpc_resources(template)
             template.resource_count_is("AWS::ECR::Repository", 1)
             assert len(artifact.template.get("Resources", {})) == 1
+        elif artifact.id == "sample-app-development-database":
+            _assert_no_alb_resources(template, expected_security_groups=1)
+            _assert_no_vpc_resources(template)
+            template.resource_count_is("AWS::RDS::DBInstance", 1)
+            template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+            template.resource_count_is("AWS::EC2::SecurityGroupIngress", 0)
         else:
+            _assert_no_alb_resources(template)
             _assert_no_vpc_resources(template)
             assert artifact.template.get("Resources", {}) == {}, (
                 f"Stack {artifact.id} unexpectedly generated AWS resources: "

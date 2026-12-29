@@ -258,6 +258,7 @@ def _assert_fargate_service(
     stack: BackendStack,
     container_port: int = 8000,
     with_alb: bool = True,
+    external_security_group: bool = False,
     deployment_circuit_breaker_enabled: bool = True,
     deployment_circuit_breaker_rollback: bool = True,
 ) -> None:
@@ -278,13 +279,20 @@ def _assert_fargate_service(
         if res["Type"] == "AWS::ECS::TaskDefinition"
     )
 
-    service_sg_id = stack.get_logical_id(
-        service_construct_or_none := stack.service.security_group.node.default_child
-    )
-    assert service_construct_or_none is not None
-    service_sg_props = resources[service_sg_id]["Properties"]
-    assert "Fn::ImportValue" in service_sg_props["VpcId"]
-    assert "SecurityGroupIngress" not in service_sg_props
+    if external_security_group:
+        expected_group_id: object = {
+            "Fn::ImportValue": Match.string_like_regexp("BackendSecurityGroup")
+        }
+        service_sg_id: str | None = None
+    else:
+        service_sg_id = stack.get_logical_id(
+            service_construct_or_none := stack.service.security_group.node.default_child
+        )
+        assert service_construct_or_none is not None
+        service_sg_props = resources[service_sg_id]["Properties"]
+        assert "Fn::ImportValue" in service_sg_props["VpcId"]
+        assert "SecurityGroupIngress" not in service_sg_props
+        expected_group_id = {"Fn::GetAtt": [service_sg_id, "GroupId"]}
 
     service_res = next(res for res in resources.values() if res["Type"] == "AWS::ECS::Service")
     awsvpc_config = service_res["Properties"]["NetworkConfiguration"]["AwsvpcConfiguration"]
@@ -302,7 +310,8 @@ def _assert_fargate_service(
             for logical_id, res in resources.items()
             if res["Type"] == "AWS::ElasticLoadBalancingV2::TargetGroup"
         )
-        assert service_sg_id != alb_sg_id
+        if service_sg_id is not None:
+            assert service_sg_id != alb_sg_id
         template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
         template.has_resource_properties(
             "AWS::EC2::SecurityGroupIngress",
@@ -310,7 +319,7 @@ def _assert_fargate_service(
                 "FromPort": container_port,
                 "ToPort": container_port,
                 "IpProtocol": "tcp",
-                "GroupId": {"Fn::GetAtt": [service_sg_id, "GroupId"]},
+                "GroupId": expected_group_id,
                 "SourceSecurityGroupId": {"Fn::GetAtt": [alb_sg_id, "GroupId"]},
                 "CidrIp": Match.absent(),
             },
@@ -337,7 +346,7 @@ def _assert_fargate_service(
             "NetworkConfiguration": {
                 "AwsvpcConfiguration": {
                     "AssignPublicIp": "DISABLED",
-                    "SecurityGroups": [{"Fn::GetAtt": [service_sg_id, "GroupId"]}],
+                    "SecurityGroups": [expected_group_id],
                 }
             },
             "LoadBalancers": expected_load_balancers,
@@ -374,10 +383,20 @@ def test_each_stack_synthesizes_independently_with_zero_resources(
     app = cdk.App()
     if stack_cls is BackendStack:
         network = NetworkStack(app, config=dev_config)
-        stack: BaseInfraStack = BackendStack(app, config=dev_config, vpc=network.vpc)
+        stack: BaseInfraStack = BackendStack(
+            app,
+            config=dev_config,
+            vpc=network.vpc,
+            backend_security_group=network.backend_security_group,
+        )
     elif stack_cls is DatabaseStack:
         network = NetworkStack(app, config=dev_config)
-        stack = DatabaseStack(app, config=dev_config, vpc=network.vpc)
+        stack = DatabaseStack(
+            app,
+            config=dev_config,
+            vpc=network.vpc,
+            backend_security_group=network.backend_security_group,
+        )
     else:
         stack = stack_cls(app, config=dev_config)
 
@@ -390,30 +409,53 @@ def test_each_stack_synthesizes_independently_with_zero_resources(
     template_json = template.to_json()
     if stack_cls is NetworkStack:
         _assert_shared_vpc_layout(template)
+        template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+        template.resource_count_is("AWS::EC2::SecurityGroupIngress", 0)
     elif stack_cls is BackendStack:
         assert isinstance(stack, BackendStack)
         assert stack.alb is not None
         assert stack.image_tag_parameter is not None
         assert stack.task_definition is not None
         assert stack.service is not None
+        assert stack.service.security_group is network.backend_security_group
         template.resource_count_is("AWS::ECR::Repository", 1)
         template.resource_count_is("AWS::ECS::Cluster", 1)
         _assert_no_vpc_resources(template)
-        _assert_alb_layout(template, expected_security_groups=2)
+        _assert_alb_layout(template, expected_security_groups=1)
         _assert_fargate_task_definition(template)
-        _assert_fargate_service(template, stack=stack)
+        _assert_fargate_service(template, stack=stack, external_security_group=True)
+    elif stack_cls is DatabaseStack:
+        assert isinstance(stack, DatabaseStack)
+        assert stack.instance is not None
+        assert stack.secret is not None
+        assert stack.database_endpoint is not None
+        _assert_no_vpc_resources(template)
+        template.resource_count_is("AWS::RDS::DBInstance", 1)
+        template.resource_count_is("AWS::RDS::DBSubnetGroup", 1)
+        template.resource_count_is("AWS::SecretsManager::Secret", 1)
+        template.resource_count_is("AWS::KMS::Key", 0)
+        template.resource_count_is("AWS::EC2::SecurityGroup", 1)
+        template.resource_count_is("AWS::EC2::SecurityGroupIngress", 1)
+        assert "DatabaseEndpoint" in template_json.get("Outputs", {})
+        assert "DatabaseSecretArn" in template_json.get("Outputs", {})
     else:
         assert template_json.get("Resources", {}) == {}
     metadata = template_json["Metadata"]["aws-infrastructure-template"]
     assert metadata["component"] == component
     assert metadata["contract_version"] == CONTRACT_VERSION
-    assert metadata["phase"] == "scaffold-zero-resources"
+    assert metadata["phase"] == "initial-deployment"
 
 
 def test_backend_stack_requires_shared_vpc_for_ecs(dev_config: InfrastructureConfig) -> None:
     app = cdk.App()
     with pytest.raises(ValueError, match="requires a shared vpc"):
         BackendStack(app, config=dev_config)
+
+
+def test_database_stack_requires_shared_vpc_for_rds(dev_config: InfrastructureConfig) -> None:
+    app = cdk.App()
+    with pytest.raises(ValueError, match="requires a shared vpc"):
+        DatabaseStack(app, config=dev_config)
 
 
 def test_database_stack_uses_shared_vpc_and_isolated_subnet_selection(
@@ -425,7 +467,31 @@ def test_database_stack_uses_shared_vpc_and_isolated_subnet_selection(
 
     assert db_stack.vpc is network.vpc
     assert db_stack.subnet_selection.subnet_type == ec2.SubnetType.PRIVATE_ISOLATED
-    assert Template.from_stack(db_stack).to_json().get("Resources", {}) == {}
+    template = Template.from_stack(db_stack)
+    template.resource_count_is("AWS::RDS::DBInstance", 1)
+    template.resource_count_is("AWS::EC2::SecurityGroupIngress", 0)
+    template.has_resource_properties(
+        "AWS::RDS::DBInstance",
+        {
+            "Engine": "postgres",
+            "PubliclyAccessible": False,
+            "StorageEncrypted": True,
+        },
+    )
+
+
+def test_database_stack_disabled_creates_no_resources() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(overrides={"database": {"enabled": False}})
+    )
+    app = cdk.App()
+    stack = DatabaseStack(app, config=config)
+
+    assert stack.database is None
+    assert stack.instance is None
+    assert stack.secret is None
+    assert stack.database_endpoint is None
+    assert Template.from_stack(stack).to_json().get("Resources", {}) == {}
 
 
 def test_stack_resolves_account_and_region_from_env_vars(
@@ -468,7 +534,13 @@ def test_production_stack_enables_termination_protection_and_tags(
     prod_config: InfrastructureConfig,
 ) -> None:
     app = cdk.App()
-    stack = DatabaseStack(app, config=prod_config)
+    network = NetworkStack(app, config=prod_config)
+    stack = DatabaseStack(
+        app,
+        config=prod_config,
+        vpc=network.vpc,
+        backend_security_group=network.backend_security_group,
+    )
 
     assert stack.stack_name == "sample-app-production-database"
     assert stack.account == "333333333333"
@@ -477,8 +549,25 @@ def test_production_stack_enables_termination_protection_and_tags(
     assert stack.tags.tag_values()["ManagedBy"] == "aws-infrastructure-template"
     assert stack.tags.tag_values()["Owner"] == "platform-team"
 
-    template_json = Template.from_stack(stack).to_json()
-    assert template_json.get("Resources", {}) == {}
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::RDS::DBInstance", 1)
+    template.has_resource(
+        "AWS::RDS::DBInstance",
+        {
+            "DeletionPolicy": "Retain",
+            "UpdateReplacePolicy": "Retain",
+            "Properties": Match.object_like(
+                {
+                    "DBInstanceClass": "db.t4g.medium",
+                    "MultiAZ": True,
+                    "DeletionProtection": True,
+                    "BackupRetentionPeriod": 14,
+                    "StorageEncrypted": True,
+                    "PubliclyAccessible": False,
+                }
+            ),
+        },
+    )
 
 
 def test_backend_stack_with_ecr_registry() -> None:
@@ -852,3 +941,143 @@ def test_backend_stack_propagates_deployment_circuit_breaker_settings(
         deployment_circuit_breaker_enabled=enabled,
         deployment_circuit_breaker_rollback=rollback,
     )
+
+
+def test_backend_stack_wires_secrets_manager_json_fields_into_ecs_secrets() -> None:
+    app_secret_arn = (
+        "arn:aws:secretsmanager:us-east-1:111111111111:secret:sample-app/development/app-AbCdEf"
+    )
+    db_secret_arn = (
+        "arn:aws:secretsmanager:us-east-1:111111111111:secret:sample-app/development/db-GhIjKl"
+    )
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "database": {
+                    "enabled": True,
+                    "provider": "external",
+                    "database_host": "db.example.invalid",
+                    "database_name": "neondb",
+                    "port": 5432,
+                },
+                "secrets": {
+                    "application_secret_arn": app_secret_arn,
+                    "database_secret_arn": db_secret_arn,
+                },
+            }
+        )
+    )
+    app = cdk.App()
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(
+        app,
+        config=config,
+        vpc=network.vpc,
+        backend_security_group=network.backend_security_group,
+    )
+
+    template = Template.from_stack(stack)
+    resources = template.to_json().get("Resources", {})
+    task_def = next(
+        resource
+        for resource in resources.values()
+        if resource["Type"] == "AWS::ECS::TaskDefinition"
+    )
+    container = task_def["Properties"]["ContainerDefinitions"][0]
+
+    assert container["Secrets"] == [
+        {"Name": "SECRET_KEY", "ValueFrom": f"{app_secret_arn}:SECRET_KEY::"},
+        {"Name": "DB_USER", "ValueFrom": f"{db_secret_arn}:username::"},
+        {"Name": "DB_PASSWORD", "ValueFrom": f"{db_secret_arn}:password::"},
+    ]
+
+    env_names = {entry["Name"] for entry in container.get("Environment", [])}
+    assert env_names.isdisjoint({"SECRET_KEY", "DB_USER", "DB_PASSWORD"})
+    assert {"Name": "DB_HOST", "Value": "db.example.invalid"} in container["Environment"]
+    assert {"Name": "DB_NAME", "Value": "neondb"} in container["Environment"]
+    assert {"Name": "DB_PORT", "Value": "5432"} in container["Environment"]
+    assert {"Name": "DB_SSL", "Value": "true"} in container["Environment"]
+
+    policies = [
+        resource["Properties"]
+        for resource in resources.values()
+        if resource["Type"] == "AWS::IAM::Policy"
+    ]
+    granted_secret_arns = {
+        statement.get("Resource")
+        for policy in policies
+        for statement in policy["PolicyDocument"]["Statement"]
+        if statement.get("Effect") == "Allow"
+        and "secretsmanager:GetSecretValue"
+        in (
+            statement.get("Action", [])
+            if isinstance(statement.get("Action"), list)
+            else [statement.get("Action")]
+        )
+    }
+    assert app_secret_arn in granted_secret_arns
+    assert db_secret_arn in granted_secret_arns
+
+
+def test_backend_stack_propagates_zero_desired_count() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "deployment": {
+                    "provider": "ecs",
+                    "ecs": {"desired_count": 0},
+                }
+            }
+        )
+    )
+    app = cdk.App()
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(
+        app,
+        config=config,
+        vpc=network.vpc,
+        backend_security_group=network.backend_security_group,
+    )
+
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECS::Service", 1)
+    template.has_resource_properties(
+        "AWS::ECS::Service",
+        {"DesiredCount": 0},
+    )
+
+
+def test_backend_stack_with_ecs_create_service_disabled() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "deployment": {
+                    "provider": "ecs",
+                    "ecs": {"create_service": False},
+                }
+            }
+        )
+    )
+    app = cdk.App()
+    network = NetworkStack(app, config=config)
+    stack = BackendStack(
+        app,
+        config=config,
+        vpc=network.vpc,
+        backend_security_group=network.backend_security_group,
+    )
+
+    assert stack.ecr is not None
+    assert stack.vpc is network.vpc
+    assert stack.ecs is not None
+    assert stack.alb is not None
+    assert stack.image_tag_parameter is not None
+    assert stack.task_definition is not None
+    assert stack.service is None
+    template = Template.from_stack(stack)
+    template.resource_count_is("AWS::ECR::Repository", 1)
+    template.resource_count_is("AWS::ECS::Cluster", 1)
+    _assert_no_vpc_resources(template)
+    _assert_alb_layout(template)
+    _assert_fargate_task_definition(template)
+    _assert_no_fargate_service(template)

@@ -139,4 +139,5 @@ Credentials, passwords, secret values, and AWS account IDs must never be placed 
 - `private_subnet_cidr_mask`: integer `16..28` (default `24`). Must be strictly larger than the VPC CIDR prefix.
 - `isolated_subnet_cidr_mask`: integer `16..28` (default `24`). Must be strictly larger than the VPC CIDR prefix.
 - `nat_gateways`: integer `0..6` (default `1`). Cannot exceed the active availability zone count.
+- **RDS Availability Zone requirement:** when `database.enabled: true` and `database.provider: "rds"`, at least 2 effective Availability Zones are required across all environments (`availability_zones` must contain at least 2 unique AZ names when set; otherwise `max_azs >= 2`). One-AZ networking remains valid when the database is disabled.
 - Capacity validation ensures the VPC CIDR can accommodate all three subnet tiers across the configured availability zones.
