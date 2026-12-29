@@ -424,6 +424,10 @@ def test_each_stack_synthesizes_independently_with_zero_resources(
         _assert_alb_layout(template, expected_security_groups=1)
         _assert_fargate_task_definition(template)
         _assert_fargate_service(template, stack=stack, external_security_group=True)
+        outputs = template_json.get("Outputs", {})
+        assert "EcrRepositoryUri" in outputs
+        assert "EcsClusterName" in outputs
+        assert "EcsServiceName" in outputs
     elif stack_cls is DatabaseStack:
         assert isinstance(stack, DatabaseStack)
         assert stack.instance is not None
@@ -599,6 +603,22 @@ def test_backend_stack_with_ecr_registry() -> None:
             "ImageTagMutability": "IMMUTABLE",
         },
     )
+    template_json = template.to_json()
+    resources = template_json.get("Resources", {})
+    repo_id = next(
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::ECR::Repository"
+    )
+    cluster_id = next(
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::ECS::Cluster"
+    )
+    service_id = next(
+        logical_id for logical_id, res in resources.items() if res["Type"] == "AWS::ECS::Service"
+    )
+    outputs = template_json.get("Outputs", {})
+    assert "EcrRepositoryUri" in outputs
+    assert {"Ref": repo_id} in outputs["EcrRepositoryUri"]["Value"]["Fn::Join"][1]
+    assert outputs["EcsClusterName"]["Value"] == {"Ref": cluster_id}
+    assert outputs["EcsServiceName"]["Value"] == {"Fn::GetAtt": [service_id, "Name"]}
 
 
 def test_backend_stack_with_dockerhub_registry() -> None:
@@ -623,6 +643,10 @@ def test_backend_stack_with_dockerhub_registry() -> None:
     _assert_alb_layout(template)
     _assert_no_fargate_task_definition(template)
     _assert_no_fargate_service(template)
+    outputs = template.to_json().get("Outputs", {})
+    assert "EcrRepositoryUri" not in outputs
+    assert "EcsClusterName" in outputs
+    assert "EcsServiceName" not in outputs
 
 
 def test_backend_stack_with_ecs_ec2_launch_type() -> None:
@@ -654,6 +678,10 @@ def test_backend_stack_with_ecs_ec2_launch_type() -> None:
     _assert_alb_layout(template)
     _assert_no_fargate_task_definition(template)
     _assert_no_fargate_service(template)
+    outputs = template.to_json().get("Outputs", {})
+    assert "EcrRepositoryUri" in outputs
+    assert "EcsClusterName" in outputs
+    assert "EcsServiceName" not in outputs
 
 
 def test_backend_stack_with_default_ecs_container_port() -> None:
@@ -798,6 +826,10 @@ def test_backend_stack_with_ec2_deployment() -> None:
     _assert_no_fargate_task_definition(template)
     _assert_no_fargate_service(template)
     assert len(template.to_json().get("Resources", {})) == 1
+    outputs = template.to_json().get("Outputs", {})
+    assert "EcrRepositoryUri" in outputs
+    assert "EcsClusterName" not in outputs
+    assert "EcsServiceName" not in outputs
 
 
 def test_backend_stack_with_ec2_deployment_and_dockerhub_registry() -> None:
@@ -827,6 +859,10 @@ def test_backend_stack_with_ec2_deployment_and_dockerhub_registry() -> None:
     _assert_no_fargate_task_definition(template)
     _assert_no_fargate_service(template)
     assert template.to_json().get("Resources", {}) == {}
+    outputs = template.to_json().get("Outputs", {})
+    assert "EcrRepositoryUri" not in outputs
+    assert "EcsClusterName" not in outputs
+    assert "EcsServiceName" not in outputs
 
 
 def test_backend_stack_propagates_custom_container_health_check_command() -> None:
@@ -1081,3 +1117,7 @@ def test_backend_stack_with_ecs_create_service_disabled() -> None:
     _assert_alb_layout(template)
     _assert_fargate_task_definition(template)
     _assert_no_fargate_service(template)
+    outputs = template.to_json().get("Outputs", {})
+    assert "EcrRepositoryUri" in outputs
+    assert "EcsClusterName" in outputs
+    assert "EcsServiceName" not in outputs

@@ -175,3 +175,25 @@ class BackendStack(BaseInfraStack):
             self.image_tag_parameter = None
             self.task_definition = None
             self.service = None
+
+        if self.ecr is not None:
+            cdk.CfnOutput(
+                self,
+                "EcrRepositoryUri",
+                value=self.ecr.repository.repository_uri,
+                description="URI of the Amazon ECR repository for backend images.",
+            )
+        if self.ecs is not None:
+            cdk.CfnOutput(
+                self,
+                "EcsClusterName",
+                value=self.ecs.cluster.cluster_name,
+                description="Name of the Amazon ECS cluster running the backend.",
+            )
+        if self.service is not None:
+            cdk.CfnOutput(
+                self,
+                "EcsServiceName",
+                value=self.service.service.service_name,
+                description="Name of the Amazon ECS Fargate service running the backend.",
+            )
