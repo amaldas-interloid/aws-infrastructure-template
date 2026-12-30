@@ -12,6 +12,9 @@ from aws_infrastructure_template.providers.cdk.constructs.ecs_task_definition im
     EcsFargateTaskDefinitionConstruct,
 )
 from aws_infrastructure_template.providers.cdk.constructs.frontend import FrontendConstruct
+from aws_infrastructure_template.providers.cdk.constructs.github_deployer_role import (
+    GitHubActionsEcsDeployerRoleConstruct,
+)
 from aws_infrastructure_template.providers.cdk.constructs.vpc import VpcConstruct
 
 __all__ = [
@@ -23,5 +26,6 @@ __all__ = [
     "EcsFargateServiceConstruct",
     "EcsFargateTaskDefinitionConstruct",
     "FrontendConstruct",
+    "GitHubActionsEcsDeployerRoleConstruct",
     "VpcConstruct",
 ]

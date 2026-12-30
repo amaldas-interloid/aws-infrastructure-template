@@ -397,6 +397,72 @@
       "title": "FrontendConfig",
       "type": "object"
     },
+    "GitHubActionsDeployConfig": {
+      "additionalProperties": false,
+      "description": "Optional configuration for an application-specific GitHub Actions ECS deployer role.",
+      "properties": {
+        "branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "GitHub branch name used as the trusted OIDC subject (repo:<owner>/<repo>:ref:refs/heads/<branch>). Mutually exclusive with github_environment.",
+          "title": "Branch"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Enable creation of the GitHub Actions ECS deployer IAM role in BackendStack.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "github_environment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "GitHub Actions environment name used as the trusted OIDC subject (repo:<owner>/<repo>:environment:<name>). Mutually exclusive with branch.",
+          "title": "Github Environment"
+        },
+        "oidc_provider_arn": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ARN of the existing account-level IAM OIDC provider for https://token.actions.githubusercontent.com.",
+          "title": "Oidc Provider Arn"
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "GitHub repository allowed to assume the role, in 'owner/repository' format.",
+          "title": "Repository"
+        }
+      },
+      "title": "GitHubActionsDeployConfig",
+      "type": "object"
+    },
     "NetworkConfig": {
       "additionalProperties": false,
       "description": "Shared VPC networking configuration.",
@@ -543,6 +609,9 @@
     },
     "frontend": {
       "$ref": "#/$defs/FrontendConfig"
+    },
+    "github_actions": {
+      "$ref": "#/$defs/GitHubActionsDeployConfig"
     },
     "iac_provider": {
       "default": "cdk",

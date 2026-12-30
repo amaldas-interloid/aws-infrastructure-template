@@ -17,6 +17,9 @@ from aws_infrastructure_template.providers.cdk.constructs.ecs_service import (
 from aws_infrastructure_template.providers.cdk.constructs.ecs_task_definition import (
     EcsFargateTaskDefinitionConstruct,
 )
+from aws_infrastructure_template.providers.cdk.constructs.github_deployer_role import (
+    GitHubActionsEcsDeployerRoleConstruct,
+)
 from aws_infrastructure_template.providers.cdk.stacks.base import BaseInfraStack
 
 
@@ -176,6 +179,22 @@ class BackendStack(BaseInfraStack):
             self.task_definition = None
             self.service = None
 
+        self.github_deployer_role: GitHubActionsEcsDeployerRoleConstruct | None = None
+        if config.github_actions.enabled:
+            if self.task_definition is None or self.service is None:
+                raise ValueError(
+                    "BackendStack requires an ECS Fargate service backed by ECR "
+                    "(deployment.provider='ecs', launch_type='FARGATE', registry.provider='ecr', "
+                    "create_service=true) when github_actions.enabled is true."
+                )
+            self.github_deployer_role = GitHubActionsEcsDeployerRoleConstruct(
+                self,
+                "GitHubActionsDeployerRole",
+                config=config.github_actions,
+                task_definition=self.task_definition.task_definition,
+                service=self.service.service,
+            )
+
         if self.ecr is not None:
             cdk.CfnOutput(
                 self,
@@ -203,4 +222,14 @@ class BackendStack(BaseInfraStack):
                 "EcsServiceName",
                 value=self.service.service.service_name,
                 description="Name of the Amazon ECS Fargate service running the backend.",
+            )
+        if self.github_deployer_role is not None:
+            cdk.CfnOutput(
+                self,
+                "GitHubDeployerRoleArn",
+                value=self.github_deployer_role.role.role_arn,
+                description=(
+                    "ARN of the IAM role assumed by GitHub Actions to deploy the backend ECS "
+                    "service."
+                ),
             )

@@ -20,6 +20,7 @@ import aws_cdk as cdk
 
 from aws_infrastructure_template.config import load_config
 from aws_infrastructure_template.providers.cdk import build_app
+from aws_infrastructure_template.providers.cdk.stacks import GitHubOidcProviderStack
 
 
 def get_config_path(app: cdk.App) -> Path:
@@ -41,6 +42,13 @@ def main() -> None:
     config = load_config(config_path)
 
     build_app(config, app=app)
+    GitHubOidcProviderStack(
+        app,
+        env=cdk.Environment(
+            account=config.aws.account_id,
+            region=config.aws.region,
+        ),
+    )
     app.synth()
 
 

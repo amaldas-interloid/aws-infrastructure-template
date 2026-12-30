@@ -39,6 +39,13 @@ _RDS_INSTANCE_CLASS_RE = re.compile(r"^db\.[a-z][a-z0-9-]*\.[a-z0-9]+$")
 _POSTGRES_DB_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,62}$")
 _MYSQL_DB_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,63}$")
 _TAG_KEY_RE = re.compile(r"^[A-Za-z0-9 _.:/=+\-@]{1,128}$")
+_GITHUB_OIDC_PROVIDER_ARN_RE = re.compile(
+    r"^arn:aws[a-z-]*:iam::\d{12}:oidc-provider/token\.actions\.githubusercontent\.com$"
+)
+_GITHUB_REPOSITORY_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9_.-]{1,100}$"
+)
+_FORBIDDEN_GITHUB_SUBJECT_CHARS_RE = re.compile(r"[\s*:?]")
 _RESERVED_TAG_KEYS = frozenset(
     {"ManagedBy", "Project", "Environment", "IacProvider", "ContractVersion"}
 )
@@ -328,6 +335,122 @@ class SecretsConfig(_StrictModel):
     database_secret_arn: str | None = None
 
 
+class GitHubActionsDeployConfig(_StrictModel):
+    """Optional configuration for an application-specific GitHub Actions ECS deployer role."""
+
+    enabled: bool = Field(
+        default=False,
+        description="Enable creation of the GitHub Actions ECS deployer IAM role in BackendStack.",
+    )
+    oidc_provider_arn: str | None = Field(
+        default=None,
+        description=(
+            "ARN of the existing account-level IAM OIDC provider for "
+            "https://token.actions.githubusercontent.com."
+        ),
+    )
+    repository: str | None = Field(
+        default=None,
+        description="GitHub repository allowed to assume the role, in 'owner/repository' format.",
+    )
+    branch: str | None = Field(
+        default=None,
+        description=(
+            "GitHub branch name used as the trusted OIDC subject "
+            "(repo:<owner>/<repo>:ref:refs/heads/<branch>). "
+            "Mutually exclusive with github_environment."
+        ),
+    )
+    github_environment: str | None = Field(
+        default=None,
+        description=(
+            "GitHub Actions environment name used as the trusted OIDC subject "
+            "(repo:<owner>/<repo>:environment:<name>). "
+            "Mutually exclusive with branch."
+        ),
+    )
+
+    @field_validator("oidc_provider_arn")
+    @classmethod
+    def _validate_oidc_provider_arn(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _GITHUB_OIDC_PROVIDER_ARN_RE.match(value):
+            raise ValueError(
+                "github_actions.oidc_provider_arn must be an IAM OIDC provider ARN for "
+                "'token.actions.githubusercontent.com'."
+            )
+        return value
+
+    @field_validator("repository")
+    @classmethod
+    def _validate_repository(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _GITHUB_REPOSITORY_RE.match(value):
+            raise ValueError(
+                "github_actions.repository must be in 'owner/repository' format."
+            )
+        _, repo_name = value.split("/", maxsplit=1)
+        if repo_name in {".", ".."}:
+            raise ValueError(
+                "github_actions.repository must not use '.' or '..' as the repository name."
+            )
+        return value
+
+    @field_validator("branch")
+    @classmethod
+    def _validate_branch(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value or len(value) > 255:
+            raise ValueError("github_actions.branch must be 1-255 characters.")
+        if _FORBIDDEN_GITHUB_SUBJECT_CHARS_RE.search(value):
+            raise ValueError(
+                "github_actions.branch must not contain whitespace, '*', '?', or ':'."
+            )
+        if value.startswith(("refs/", "/")) or value.endswith("/") or ".." in value:
+            raise ValueError(
+                "github_actions.branch must be a plain branch name without a 'refs/' prefix, "
+                "leading/trailing '/', or '..'."
+            )
+        return value
+
+    @field_validator("github_environment")
+    @classmethod
+    def _validate_github_environment(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value or len(value) > 255:
+            raise ValueError("github_actions.github_environment must be 1-255 characters.")
+        if _FORBIDDEN_GITHUB_SUBJECT_CHARS_RE.search(value):
+            raise ValueError(
+                "github_actions.github_environment must not contain whitespace, '*', '?', or ':'."
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _validate_github_actions_policy(self) -> GitHubActionsDeployConfig:
+        if self.branch is not None and self.github_environment is not None:
+            raise ValueError(
+                "github_actions.branch and github_actions.github_environment are mutually "
+                "exclusive; specify only one."
+            )
+        if self.enabled:
+            missing: list[str] = []
+            if self.oidc_provider_arn is None:
+                missing.append("oidc_provider_arn")
+            if self.repository is None:
+                missing.append("repository")
+            if self.branch is None and self.github_environment is None:
+                missing.append("branch or github_environment")
+            if missing:
+                raise ValueError(
+                    "github_actions.enabled=true requires: " + ", ".join(missing) + "."
+                )
+        return self
+
+
 class InfrastructureConfig(_StrictModel):
 
     schema_version: Literal["1.0"] = "1.0"
@@ -344,6 +467,7 @@ class InfrastructureConfig(_StrictModel):
     secrets: SecretsConfig = Field(default_factory=SecretsConfig)
     deployment: DeploymentConfig = Field(default_factory=DeploymentConfig)
     registry: RegistryConfig = Field(default_factory=RegistryConfig)
+    github_actions: GitHubActionsDeployConfig = Field(default_factory=GitHubActionsDeployConfig)
     tags: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("project")
