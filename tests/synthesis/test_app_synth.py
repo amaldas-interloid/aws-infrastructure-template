@@ -12,11 +12,10 @@ from aws_infrastructure_template.config import (
     CDK_DEFAULT_ACCOUNT_ENV,
     CDK_DEFAULT_REGION_ENV,
     InfrastructureConfig,
-    load_config,
 )
 from aws_infrastructure_template.contracts import InfraProvider
 from aws_infrastructure_template.providers.cdk import CdkProvider, build_app
-from tests.conftest import ENVIRONMENTS_DIR, make_config_dict
+from tests.conftest import make_config_dict
 
 pytestmark = pytest.mark.synthesis
 
@@ -177,7 +176,23 @@ def test_environment_assembly_shares_single_vpc_across_stacks(
 ) -> None:
     monkeypatch.setenv(CDK_DEFAULT_ACCOUNT_ENV, expected_account)
     monkeypatch.setenv(CDK_DEFAULT_REGION_ENV, expected_region)
-    config = load_config(ENVIRONMENTS_DIR / f"{env_name}.yaml")
+    overrides: dict[str, object] = {}
+    if env_name == "development":
+        overrides = {
+            "frontend": {"enabled": False},
+            "database": {"provider": "external"},
+            "deployment": {
+                "provider": "ecs",
+                "ecs": {
+                    "launch_type": "FARGATE",
+                    "enable_load_balancer": True,
+                    "desired_count": 0,
+                },
+            },
+        }
+    config_data = make_config_dict(environment=env_name, overrides=overrides)
+    config_data.pop("aws")
+    config = InfrastructureConfig.model_validate(config_data)
     outdir = tmp_path / f"cdk-out-{env_name}"
     app = build_app(config, outdir=str(outdir))
     assembly = app.synth()

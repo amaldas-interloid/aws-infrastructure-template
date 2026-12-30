@@ -12,9 +12,7 @@ from tests.conftest import make_config_dict
 
 pytestmark = pytest.mark.synthesis
 
-_OIDC_PROVIDER_ARN = (
-    "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
-)
+_OIDC_PROVIDER_ARN = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
 _REPOSITORY = "example-org/example-repo"
 
 
@@ -87,8 +85,8 @@ def test_deployer_role_trust_policy_permissions_and_output(
     # Must import existing OIDC provider and never create another one.
     template.resource_count_is("AWS::IAM::OIDCProvider", 0)
     template.resource_count_is("Custom::AWSCDKOpenIdConnectProvider", 0)
-    # Execution role + task role + deployer role.
-    template.resource_count_is("AWS::IAM::Role", 3)
+    # Execution role + task role + deployer role + ECR publisher role.
+    template.resource_count_is("AWS::IAM::Role", 4)
 
     template_json = template.to_json()
     resources = template_json["Resources"]
@@ -167,9 +165,7 @@ def test_deployer_role_trust_policy_permissions_and_output(
     }
 
     outputs = template_json.get("Outputs", {})
-    assert outputs["GitHubDeployerRoleArn"]["Value"] == {
-        "Fn::GetAtt": [deployer_role_id, "Arn"]
-    }
+    assert outputs["GitHubDeployerRoleArn"]["Value"] == {"Fn::GetAtt": [deployer_role_id, "Arn"]}
 
 
 @pytest.mark.parametrize(

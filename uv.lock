@@ -167,7 +167,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aws-cdk-lib", marker = "extra == 'cdk'", specifier = ">=2.150.0,<3.0.0" },
+    { name = "aws-cdk-lib", marker = "extra == 'cdk'", specifier = ">=2.200.0,<3.0.0" },
     { name = "constructs", marker = "extra == 'cdk'", specifier = ">=10.3.0,<11.0.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11" },
     { name = "pydantic", specifier = ">=2.7,<3.0" },

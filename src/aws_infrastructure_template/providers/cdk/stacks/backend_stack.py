@@ -20,6 +20,9 @@ from aws_infrastructure_template.providers.cdk.constructs.ecs_task_definition im
 from aws_infrastructure_template.providers.cdk.constructs.github_deployer_role import (
     GitHubActionsEcsDeployerRoleConstruct,
 )
+from aws_infrastructure_template.providers.cdk.constructs.github_ecr_publisher_role import (
+    GitHubActionsEcrPublisherRoleConstruct,
+)
 from aws_infrastructure_template.providers.cdk.stacks.base import BaseInfraStack
 
 
@@ -195,6 +198,15 @@ class BackendStack(BaseInfraStack):
                 service=self.service.service,
             )
 
+        self.github_ecr_publisher_role: GitHubActionsEcrPublisherRoleConstruct | None = None
+        if config.github_actions.enabled and self.ecr is not None:
+            self.github_ecr_publisher_role = GitHubActionsEcrPublisherRoleConstruct(
+                self,
+                "GitHubActionsEcrPublisherRole",
+                config=config.github_actions,
+                repository=self.ecr.repository,
+            )
+
         if self.ecr is not None:
             cdk.CfnOutput(
                 self,
@@ -231,5 +243,15 @@ class BackendStack(BaseInfraStack):
                 description=(
                     "ARN of the IAM role assumed by GitHub Actions to deploy the backend ECS "
                     "service."
+                ),
+            )
+        if self.github_ecr_publisher_role is not None:
+            cdk.CfnOutput(
+                self,
+                "GitHubEcrPublisherRoleArn",
+                value=self.github_ecr_publisher_role.role.role_arn,
+                description=(
+                    "ARN of the IAM role assumed by GitHub Actions to publish images to the "
+                    "backend ECR repository."
                 ),
             )

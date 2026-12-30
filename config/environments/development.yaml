@@ -1,12 +1,11 @@
 schema_version: "1.0"
-project: sample-app
+project: fastapi-deployment-demo
 environment: development
 iac_provider: cdk
 
 secrets:
-  application_secret_arn: arn:aws:secretsmanager:ap-south-1:651846062444:secret:sample-app/development/application-nTeUvd
-  database_secret_arn: arn:aws:secretsmanager:ap-south-1:651846062444:secret:sample-app/development/database-qWaFdq
-
+  application_secret_arn: arn:aws:secretsmanager:ap-south-1:651846062444:secret:fastapi-deployment-demo/development/application-YjkV2T
+  database_secret_arn: arn:aws:secretsmanager:ap-south-1:651846062444:secret:fastapi-deployment-demo/development/database-3c5tGw
 network:
   cidr: 10.0.0.0/16
   max_azs: 2
@@ -55,6 +54,12 @@ registry:
   ecr:
     scan_on_push: true
     image_tag_mutability: IMMUTABLE
+
+github_actions:
+  enabled: true
+  oidc_provider_arn: arn:aws:iam::651846062444:oidc-provider/token.actions.githubusercontent.com
+  repository: das-techno/fastapi-deployment-demo
+  branch: develop
 
 tags:
   Owner: platform-team
