@@ -59,6 +59,8 @@ github_actions:
   enabled: true
   oidc_provider_arn: arn:aws:iam::651846062444:oidc-provider/token.actions.githubusercontent.com
   repository: das-techno/fastapi-deployment-demo
+  owner_id: "368289437"
+  repository_id: "1518257784"
   branch: develop
 
 tags:

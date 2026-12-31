@@ -45,6 +45,7 @@ _GITHUB_OIDC_PROVIDER_ARN_RE = re.compile(
 _GITHUB_REPOSITORY_RE = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9_.-]{1,100}$"
 )
+_GITHUB_NUMERIC_ID_RE = re.compile(r"^\d+$")
 _FORBIDDEN_GITHUB_SUBJECT_CHARS_RE = re.compile(r"[\s*:?]")
 _RESERVED_TAG_KEYS = frozenset(
     {"ManagedBy", "Project", "Environment", "IacProvider", "ContractVersion"}
@@ -353,6 +354,20 @@ class GitHubActionsDeployConfig(_StrictModel):
         default=None,
         description="GitHub repository allowed to assume the role, in 'owner/repository' format.",
     )
+    owner_id: str | None = Field(
+        default=None,
+        description=(
+            "Optional immutable numeric GitHub owner ID for immutable OIDC subject claims. "
+            "Must be specified together with repository_id."
+        ),
+    )
+    repository_id: str | None = Field(
+        default=None,
+        description=(
+            "Optional immutable numeric GitHub repository ID for immutable OIDC subject claims. "
+            "Must be specified together with owner_id."
+        ),
+    )
     branch: str | None = Field(
         default=None,
         description=(
@@ -398,6 +413,24 @@ class GitHubActionsDeployConfig(_StrictModel):
             )
         return value
 
+    @field_validator("owner_id")
+    @classmethod
+    def _validate_owner_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _GITHUB_NUMERIC_ID_RE.match(value):
+            raise ValueError("github_actions.owner_id must be a numeric string.")
+        return value
+
+    @field_validator("repository_id")
+    @classmethod
+    def _validate_repository_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _GITHUB_NUMERIC_ID_RE.match(value):
+            raise ValueError("github_actions.repository_id must be a numeric string.")
+        return value
+
     @field_validator("branch")
     @classmethod
     def _validate_branch(cls, value: str | None) -> str | None:
@@ -431,6 +464,11 @@ class GitHubActionsDeployConfig(_StrictModel):
 
     @model_validator(mode="after")
     def _validate_github_actions_policy(self) -> GitHubActionsDeployConfig:
+        if (self.owner_id is None) != (self.repository_id is None):
+            raise ValueError(
+                "github_actions.owner_id and github_actions.repository_id must be "
+                "specified together."
+            )
         if self.branch is not None and self.github_environment is not None:
             raise ValueError(
                 "github_actions.branch and github_actions.github_environment are mutually "

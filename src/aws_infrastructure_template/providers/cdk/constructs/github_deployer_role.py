@@ -7,22 +7,12 @@ from aws_cdk import aws_iam as iam
 from constructs import Construct
 
 from aws_infrastructure_template.config.schema import GitHubActionsDeployConfig
+from aws_infrastructure_template.providers.cdk.constructs.github_oidc_subject import (
+    build_trusted_subject,
+)
 
 _GITHUB_OIDC_ISSUER_HOST = "token.actions.githubusercontent.com"
 _GITHUB_OIDC_AUDIENCE = "sts.amazonaws.com"
-
-
-def _build_trusted_subject(config: GitHubActionsDeployConfig) -> str:
-    if config.repository is None:
-        raise ValueError("github_actions.repository is required to build the OIDC trust policy.")
-    if config.branch is not None:
-        return f"repo:{config.repository}:ref:refs/heads/{config.branch}"
-    if config.github_environment is not None:
-        return f"repo:{config.repository}:environment:{config.github_environment}"
-    raise ValueError(
-        "Either github_actions.branch or github_actions.github_environment is required "
-        "to build the OIDC trust policy."
-    )
 
 
 class GitHubActionsEcsDeployerRoleConstruct(Construct):
@@ -48,7 +38,7 @@ class GitHubActionsEcsDeployerRoleConstruct(Construct):
                 "github_actions.oidc_provider_arn is required when github_actions.enabled=true."
             )
 
-        trusted_subject = _build_trusted_subject(config)
+        trusted_subject = build_trusted_subject(config)
         self.oidc_provider = iam.OidcProviderNative.from_oidc_provider_arn(
             self,
             "OidcProvider",

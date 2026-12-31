@@ -19,6 +19,8 @@ def test_github_actions_config_defaults_to_disabled() -> None:
     assert config.github_actions.enabled is False
     assert config.github_actions.oidc_provider_arn is None
     assert config.github_actions.repository is None
+    assert config.github_actions.owner_id is None
+    assert config.github_actions.repository_id is None
     assert config.github_actions.branch is None
     assert config.github_actions.github_environment is None
 
@@ -220,6 +222,101 @@ def test_github_actions_rejects_invalid_github_environment(bad_env: str) -> None
                     "github_actions": {
                         "enabled": False,
                         "github_environment": bad_env,
+                    }
+                }
+            )
+        )
+
+
+def test_github_actions_config_accepts_paired_immutable_ids() -> None:
+    config = InfrastructureConfig.model_validate(
+        make_config_dict(
+            overrides={
+                "github_actions": {
+                    "enabled": True,
+                    "oidc_provider_arn": _VALID_OIDC_PROVIDER_ARN,
+                    "repository": _VALID_REPOSITORY,
+                    "owner_id": "368289437",
+                    "repository_id": "1518257784",
+                    "branch": "develop",
+                }
+            }
+        )
+    )
+    assert config.github_actions.owner_id == "368289437"
+    assert config.github_actions.repository_id == "1518257784"
+
+
+@pytest.mark.parametrize(
+    "id_overrides",
+    [
+        {"owner_id": "368289437"},
+        {"repository_id": "1518257784"},
+    ],
+)
+def test_github_actions_rejects_partial_immutable_ids(id_overrides: dict[str, str]) -> None:
+    with pytest.raises(ValidationError, match="specified together"):
+        InfrastructureConfig.model_validate(
+            make_config_dict(
+                overrides={
+                    "github_actions": {
+                        "enabled": True,
+                        "oidc_provider_arn": _VALID_OIDC_PROVIDER_ARN,
+                        "repository": _VALID_REPOSITORY,
+                        "branch": "develop",
+                        **id_overrides,
+                    }
+                }
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        "",
+        "abc",
+        "368289437a",
+        "368-289",
+        "368 289",
+        "368*",
+    ],
+)
+def test_github_actions_rejects_non_numeric_owner_id(bad_id: str) -> None:
+    with pytest.raises(ValidationError, match="owner_id"):
+        InfrastructureConfig.model_validate(
+            make_config_dict(
+                overrides={
+                    "github_actions": {
+                        "enabled": False,
+                        "owner_id": bad_id,
+                        "repository_id": "1518257784",
+                    }
+                }
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        "",
+        "abc",
+        "1518257784a",
+        "151-825",
+        "151 825",
+        "151*",
+    ],
+)
+def test_github_actions_rejects_non_numeric_repository_id(bad_id: str) -> None:
+    with pytest.raises(ValidationError, match="repository_id"):
+        InfrastructureConfig.model_validate(
+            make_config_dict(
+                overrides={
+                    "github_actions": {
+                        "enabled": False,
+                        "owner_id": "368289437",
+                        "repository_id": bad_id,
                     }
                 }
             )

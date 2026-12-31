@@ -19,6 +19,9 @@ pytestmark = pytest.mark.synthesis
 
 _OIDC_PROVIDER_ARN = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
 _REPOSITORY = "example-org/example-repo"
+_OWNER_ID = "368289437"
+_REPOSITORY_ID = "1518257784"
+_IMMUTABLE_REPOSITORY = f"example-org@{_OWNER_ID}/example-repo@{_REPOSITORY_ID}"
 _EXPECTED_PUBLISH_ACTIONS = [
     "ecr:BatchCheckLayerAvailability",
     "ecr:InitiateLayerUpload",
@@ -150,6 +153,53 @@ def test_publisher_role_construct_with_github_environment() -> None:
                         "token.actions.githubusercontent.com:sub": (
                             f"repo:{_REPOSITORY}:environment:production"
                         ),
+                    }
+                },
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("subject_kwargs", "expected_subject"),
+    [
+        (
+            {"branch": "develop"},
+            f"repo:{_IMMUTABLE_REPOSITORY}:ref:refs/heads/develop",
+        ),
+        (
+            {"github_environment": "production"},
+            f"repo:{_IMMUTABLE_REPOSITORY}:environment:production",
+        ),
+    ],
+)
+def test_publisher_role_construct_with_immutable_subject_ids(
+    subject_kwargs: dict[str, str],
+    expected_subject: str,
+) -> None:
+    config = GitHubActionsDeployConfig(
+        enabled=True,
+        oidc_provider_arn=_OIDC_PROVIDER_ARN,
+        repository=_REPOSITORY,
+        owner_id=_OWNER_ID,
+        repository_id=_REPOSITORY_ID,
+        **subject_kwargs,
+    )
+    stack, _, construct = _make_publisher_stack(config)
+    template_json = Template.from_stack(stack).to_json()
+    role_id = stack.get_logical_id(construct.role.node.default_child)
+
+    assert template_json["Resources"][role_id]["Properties"]["AssumeRolePolicyDocument"] == {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Action": "sts:AssumeRoleWithWebIdentity",
+                "Effect": "Allow",
+                "Principal": {"Federated": _OIDC_PROVIDER_ARN},
+                "Condition": {
+                    "StringEquals": {
+                        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                        "token.actions.githubusercontent.com:sub": expected_subject,
                     }
                 },
             }
@@ -335,6 +385,51 @@ def test_backend_stack_creates_publisher_role_permissions_and_output() -> None:
         "Fn::GetAtt": [publisher_role_id, "Arn"]
     }
     assert "GitHubDeployerRoleArn" in outputs
+
+
+def test_backend_stack_creates_both_roles_with_immutable_subject_ids() -> None:
+    stack, template = _synthesize_backend(
+        overrides={
+            "github_actions": {
+                "enabled": True,
+                "oidc_provider_arn": _OIDC_PROVIDER_ARN,
+                "repository": _REPOSITORY,
+                "owner_id": _OWNER_ID,
+                "repository_id": _REPOSITORY_ID,
+                "branch": "develop",
+            }
+        }
+    )
+
+    assert stack.github_deployer_role is not None
+    assert stack.github_ecr_publisher_role is not None
+
+    resources = template.to_json()["Resources"]
+    expected_policy = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Action": "sts:AssumeRoleWithWebIdentity",
+                "Effect": "Allow",
+                "Principal": {"Federated": _OIDC_PROVIDER_ARN},
+                "Condition": {
+                    "StringEquals": {
+                        "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                        "token.actions.githubusercontent.com:sub": (
+                            f"repo:{_IMMUTABLE_REPOSITORY}:ref:refs/heads/develop"
+                        ),
+                    }
+                },
+            }
+        ],
+    }
+
+    deployer_role_id = stack.get_logical_id(stack.github_deployer_role.role.node.default_child)
+    publisher_role_id = stack.get_logical_id(
+        stack.github_ecr_publisher_role.role.node.default_child
+    )
+    assert resources[deployer_role_id]["Properties"]["AssumeRolePolicyDocument"] == expected_policy
+    assert resources[publisher_role_id]["Properties"]["AssumeRolePolicyDocument"] == expected_policy
 
 
 def test_backend_stack_with_github_actions_enabled_and_dockerhub_fails_without_publisher_role() -> (

@@ -14,6 +14,9 @@ pytestmark = pytest.mark.synthesis
 
 _OIDC_PROVIDER_ARN = "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"
 _REPOSITORY = "example-org/example-repo"
+_OWNER_ID = "368289437"
+_REPOSITORY_ID = "1518257784"
+_IMMUTABLE_REPOSITORY = f"example-org@{_OWNER_ID}/example-repo@{_REPOSITORY_ID}"
 
 
 def _synthesize_backend(
@@ -61,6 +64,22 @@ def test_deployer_role_not_created_when_disabled() -> None:
     [
         ({"branch": "example-branch"}, f"repo:{_REPOSITORY}:ref:refs/heads/example-branch"),
         ({"github_environment": "example-env"}, f"repo:{_REPOSITORY}:environment:example-env"),
+        (
+            {
+                "owner_id": _OWNER_ID,
+                "repository_id": _REPOSITORY_ID,
+                "branch": "example-branch",
+            },
+            f"repo:{_IMMUTABLE_REPOSITORY}:ref:refs/heads/example-branch",
+        ),
+        (
+            {
+                "owner_id": _OWNER_ID,
+                "repository_id": _REPOSITORY_ID,
+                "github_environment": "example-env",
+            },
+            f"repo:{_IMMUTABLE_REPOSITORY}:environment:example-env",
+        ),
     ],
 )
 def test_deployer_role_trust_policy_permissions_and_output(

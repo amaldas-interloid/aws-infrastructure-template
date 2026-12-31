@@ -446,6 +446,19 @@
           "description": "ARN of the existing account-level IAM OIDC provider for https://token.actions.githubusercontent.com.",
           "title": "Oidc Provider Arn"
         },
+        "owner_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional immutable numeric GitHub owner ID for immutable OIDC subject claims. Must be specified together with repository_id.",
+          "title": "Owner Id"
+        },
         "repository": {
           "anyOf": [
             {
@@ -458,6 +471,19 @@
           "default": null,
           "description": "GitHub repository allowed to assume the role, in 'owner/repository' format.",
           "title": "Repository"
+        },
+        "repository_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional immutable numeric GitHub repository ID for immutable OIDC subject claims. Must be specified together with owner_id.",
+          "title": "Repository Id"
         }
       },
       "title": "GitHubActionsDeployConfig",
